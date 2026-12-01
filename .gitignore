@@ -5,6 +5,9 @@
 !/data/subset/
 /data/subset/*
 !/data/subset/*.csv
+!/data/streaming_subset/
+/data/streaming_subset/*
+!/data/streaming_subset/*.csv
 /reports/
 
 # Python and Jupyter
