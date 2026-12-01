@@ -10,6 +10,14 @@
 !/data/streaming_subset/*.csv
 /reports/
 
+# Part 2 streaming output is generated locally.
+/streaming/checkpoints/*
+!/streaming/checkpoints/.gitkeep
+/streaming/bad_records/*
+!/streaming/bad_records/.gitkeep
+/streaming/results/*
+!/streaming/results/.gitkeep
+
 # Python and Jupyter
 __pycache__/
 *.py[cod]
