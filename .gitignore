@@ -8,6 +8,10 @@
 !/data/streaming_subset/
 /data/streaming_subset/*
 !/data/streaming_subset/*.csv
+!/data/part1_service_lookup/
+/data/part1_service_lookup/*
+!/data/part1_service_lookup/*.parquet
+!/data/part1_service_lookup/_SUCCESS
 /reports/
 
 # Part 2 streaming output is generated locally.
