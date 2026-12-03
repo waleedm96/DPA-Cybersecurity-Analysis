@@ -13,7 +13,8 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "streaming_subset"
+PROJECT_FOLDER = Path(__file__).resolve().parents[1]
+DEFAULT_DATA_DIR = Path(os.getenv("STREAM_DATA_DIR", PROJECT_FOLDER / "data" / "streaming_subset"))
 TEXT_FIELDS = {
     "flow_id", "source_ip", "destination_ip", "source_timestamp", "simillarhttp", "label"
 }
@@ -50,7 +51,7 @@ def read_flows(path):
             name = header.strip().lower()
             if name.startswith("unnamed:"):  # Exported CSV row index.
                 continue
-            name = name.replace(" ", "_").replace(".", "_")
+            name = name.replace(" ", "_").replace(".", "_").replace("/", "_")
             if name == "timestamp":
                 name = "source_timestamp"
             columns[header] = name
