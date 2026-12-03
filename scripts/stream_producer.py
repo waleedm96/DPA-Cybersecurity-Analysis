@@ -1,4 +1,4 @@
-"""Replay the streaming subset as JSON events on Kafka."""
+"""Replay the CIC-DDoS2019 flows as JSON events on Kafka."""
 
 import argparse
 import csv
@@ -10,7 +10,7 @@ import random
 import sys
 import time
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, time as clock_time, timedelta
 from pathlib import Path
 
 PROJECT_FOLDER = Path(__file__).resolve().parents[1]
@@ -18,7 +18,7 @@ DEFAULT_DATA_DIR = Path(os.getenv("STREAM_DATA_DIR", PROJECT_FOLDER / "data" / "
 TEXT_FIELDS = {
     "flow_id", "source_ip", "destination_ip", "source_timestamp", "simillarhttp", "label"
 }
-MAX_LATE_BUFFER = 1000
+MAX_DUPLICATE_DELAY = 30.0  # Seconds
 
 
 def numeric_value(value):
@@ -77,13 +77,13 @@ def read_flows(path):
                 raise ValueError(f"{path.name}:{reader.line_num}: timestamps are not ordered")
             previous_time = source_time
 
-            # Keep the original source time for Spark event-time processing.
+            # Keep the original flow time.
             event["event_time"] = source_time.isoformat(timespec="microseconds")
             yield source_time, event
 
 
 def chronological_events(paths):
-    """Merge the already sorted CSV files without loading them into memory."""
+    """Merge the sorted CSV files by time."""
     readers = [read_flows(path) for path in paths]
     queue = []
 
@@ -108,59 +108,76 @@ def chronological_events(paths):
             reader.close()
 
 
-def replay_events(paths, *, once, late_prob, max_lateness, random_source):
-    """Replay source-time-ordered events and delay some deliveries on purpose."""
+def replay_events(paths, *, once, late_prob, max_lateness, duplicate_prob,
+                  malformed_prob, start, end, random_source):
+    """Send events in time order and delay some of them for testing."""
     while True:
         found_row = False
-        delayed = []
+        waiting = []  # (release_time, sequence, key, payload)
         sequence = 0
+        clock = None
         events = chronological_events(paths)
 
         try:
             for event in events:
+                event_time = datetime.fromisoformat(event["event_time"])
+                if start and event_time.time() < start:
+                    continue
+                if end and event_time.time() >= end:
+                    break
                 found_row = True
-                now = time.monotonic()
+                clock = event_time
+
+                while waiting and waiting[0][0] <= clock:
+                    release, _sequence, key, payload = heapq.heappop(waiting)
+                    yield release, key, payload
+
+                key = event["flow_id"]
                 is_late = random_source.random() < late_prob
+                delay = random_source.uniform(0, max_lateness) if is_late else 0.0
+                event["injected_delay_s"] = round(delay, 3)
+                payload = json.dumps(event, allow_nan=False)
 
                 if is_late:
-                    delay = random_source.uniform(0, max_lateness)
-                    event["injected_delay_s"] = round(delay, 3)
-                    heapq.heappush(delayed, (now + delay, sequence, event))
                     sequence += 1
-
-                    # Do not let a run with many delayed events grow without limit.
-                    if len(delayed) < MAX_LATE_BUFFER:
-                        continue
-
-                    release_time, _sequence, delayed_event = delayed[0]
-                    wait = release_time - time.monotonic()
-                    if wait > 0:
-                        time.sleep(wait)
-                    heapq.heappop(delayed)
-                    yield delayed_event
-                    continue
+                    heapq.heappush(
+                        waiting, (clock + timedelta(seconds=delay), sequence, key, payload))
                 else:
-                    event["injected_delay_s"] = 0.0
-                    yield event
+                    yield clock, key, payload
+                    if random_source.random() < duplicate_prob:
+                        sequence += 1
+                        repeat = clock + timedelta(seconds=random_source.uniform(0, MAX_DUPLICATE_DELAY))
+                        heapq.heappush(waiting, (repeat, sequence, key, payload))
 
-                while delayed and delayed[0][0] <= time.monotonic():
-                    _release_time, _sequence, delayed_event = heapq.heappop(delayed)
-                    yield delayed_event
+                # Bad messages are extra copies.
+                if random_source.random() < malformed_prob:
+                    yield clock, key, malformed_payload(event, payload, random_source)
 
-            while delayed:
-                release_time, _sequence, delayed_event = delayed[0]
-                wait = release_time - time.monotonic()
-                if wait > 0:
-                    time.sleep(wait)
-                heapq.heappop(delayed)
-                yield delayed_event
+            while waiting:
+                release, _sequence, key, payload = heapq.heappop(waiting)
+                yield release, key, payload
         finally:
             events.close()
 
         if not found_row:
-            raise ValueError("The streaming subset contains no data rows")
+            raise ValueError("No data rows found for the selected files and time range")
         if once:
             return
+
+
+def malformed_payload(event, payload, random_source):
+    """Create one of four bad messages."""
+    kind = random_source.randrange(4)
+    if kind == 0:
+        return payload[:len(payload) // 2]  # Truncated JSON.
+    bad = dict(event)
+    if kind == 1:
+        bad["flow_id"] = None
+    elif kind == 2:
+        bad["destination_port"] = 70000
+    else:
+        bad["event_time"] = "2035" + event["event_time"][4:]
+    return json.dumps(bad, allow_nan=False)
 
 
 def main():
@@ -168,18 +185,28 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP", "kafka:9092"))
     parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "network-events"))
-    parser.add_argument("--rate", type=float, default=2500.0, help="messages per second")
+    parser.add_argument("--speed", type=float, default=60.0,
+                        help="event-time seconds replayed per real second (60 = one hour per minute)")
+    parser.add_argument("--rate", type=float, default=None,
+                        help="send a fixed number of messages per second instead of using --speed")
+    parser.add_argument("--start", type=clock_time.fromisoformat, help="first source time, e.g. 10:35")
+    parser.add_argument("--end", type=clock_time.fromisoformat, help="stop before this source time")
     parser.add_argument("--late-prob", type=float, default=0.0, help="probability of a late event")
-    parser.add_argument("--max-lateness", type=float, default=60.0, help="maximum delay in seconds")
+    parser.add_argument("--max-lateness", type=float, default=60.0, help="maximum delay in event-time seconds")
+    parser.add_argument("--duplicate-prob", type=float, default=0.0, help="probability of sending an event twice")
+    parser.add_argument("--malformed-prob", type=float, default=0.0, help="probability of an extra bad message")
     parser.add_argument("--seed", type=int, default=42, help="seed for reproducible late events")
     parser.add_argument("--once", action="store_true", help="stop after one pass over the CSVs")
     parser.add_argument("--limit", type=int, default=0, help="stop after N messages (0 = unlimited)")
     parser.add_argument("--dry-run", action="store_true", help="print newline-delimited JSON")
     args = parser.parse_args()
-    if not math.isfinite(args.rate) or args.rate <= 0:
-        parser.error("--rate must be a positive finite number")
-    if not 0 <= args.late_prob <= 1:
-        parser.error("--late-prob must be between 0 and 1")
+    for name in ("speed", "rate"):
+        value = getattr(args, name)
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            parser.error(f"--{name} must be a positive finite number")
+    for name in ("late_prob", "duplicate_prob", "malformed_prob"):
+        if not 0 <= getattr(args, name) <= 1:
+            parser.error(f"--{name.replace('_', '-')} must be between 0 and 1")
     if not math.isfinite(args.max_lateness) or args.max_lateness < 0:
         parser.error("--max-lateness must be a nonnegative finite number")
     if args.limit < 0:
@@ -202,6 +229,7 @@ def main():
             "client.id": "stream-producer",
             "message.timeout.ms": 10000,
             "enable.idempotence": True,
+            "compression.type": "lz4",
         })
         print(f"Publishing to {args.topic} on {args.bootstrap}. Ctrl-C to stop.", file=sys.stderr)
 
@@ -220,19 +248,37 @@ def main():
         once=args.once,
         late_prob=args.late_prob,
         max_lateness=args.max_lateness,
+        duplicate_prob=args.duplicate_prob,
+        malformed_prob=args.malformed_prob,
+        start=args.start,
+        end=args.end,
         random_source=random.Random(args.seed),
     )
     try:
         with closing(events):
-            for event in events:
-                value = json.dumps(event, allow_nan=False)
+            started = time.monotonic()
+            first_clock = previous_clock = None
+            for replay_clock, key, value in events:
+                if previous_clock is None or replay_clock < previous_clock:
+                    # Start the clock for each replay.
+                    first_clock, started = replay_clock, time.monotonic()
+                    sent_before_pass = count
+                previous_clock = replay_clock
+                if args.rate:
+                    due = (count - sent_before_pass) / args.rate
+                else:
+                    due = (replay_clock - first_clock).total_seconds() / args.speed
+                wait = started + due - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+
                 if producer is None:
                     print(value, flush=True)
                 else:
                     while not failed:
                         try:
                             producer.produce(
-                                args.topic, key=event["flow_id"], value=value, on_delivery=delivery_report
+                                args.topic, key=key, value=value, on_delivery=delivery_report
                             )
                         except BufferError:
                             producer.poll(1)
@@ -244,7 +290,6 @@ def main():
                 count += 1
                 if failed or (args.limit and count >= args.limit):
                     break
-                time.sleep(1 / args.rate)
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, OverflowError, csv.Error) as error:
