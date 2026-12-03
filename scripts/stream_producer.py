@@ -168,7 +168,7 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP", "kafka:9092"))
     parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "network-events"))
-    parser.add_argument("--rate", type=float, default=5.0, help="messages per second")
+    parser.add_argument("--rate", type=float, default=2500.0, help="messages per second")
     parser.add_argument("--late-prob", type=float, default=0.0, help="probability of a late event")
     parser.add_argument("--max-lateness", type=float, default=60.0, help="maximum delay in seconds")
     parser.add_argument("--seed", type=int, default=42, help="seed for reproducible late events")
