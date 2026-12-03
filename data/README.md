@@ -39,3 +39,11 @@ To also download and extract the optional improved release, set `DOWNLOAD_IMPROV
 - CSE-CIC-IDS2018: [dataset and licence](https://www.unb.ca/cic/datasets/ids-2018.html), [AWS dataset page](https://registry.opendata.aws/cse-cic-ids2018/). Cite the dataset and include the AWS link when redistributing it.
 - IANA: [service and port CSV](https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.csv), [licensing terms](https://www.iana.org/help/licensing-terms).
 - Optional improved release: [provider documentation](https://intrusion-detection.distrinet-research.be/CNS2022/CSECICIDS2018.html).
+
+## Part 2 streaming data
+
+`data/streaming_subset/` is the recorded sample of events used by the Part 2 producer. It has **876,338 flow records** from 1 December 2018, 09:17 to 13:34, with the original columns and timestamps. `downloaders/create_streaming_subset.py` made it by keeping about 6% of the flow IDs with a fixed hash, so it can be created again.
+
+The source is CIC-DDoS2019 from the Canadian Institute for Cybersecurity, files `DrDoS_NTP`, `DrDoS_DNS`, `DrDoS_LDAP`, `DrDoS_MSSQL` and `Syn`: [dataset and licence](https://www.unb.ca/cic/datasets/ddos-2019.html). Cite the dataset when using or redistributing it.
+
+`data/part1_traffic_baseline/` and `data/part1_service_lookup/` are small tables made from Part 1.

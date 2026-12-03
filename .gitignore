@@ -12,9 +12,14 @@
 /data/part1_service_lookup/*
 !/data/part1_service_lookup/*.parquet
 !/data/part1_service_lookup/_SUCCESS
+!/data/part1_traffic_baseline/
+/data/part1_traffic_baseline/*
+!/data/part1_traffic_baseline/*.parquet
+!/data/part1_traffic_baseline/_SUCCESS
 /reports/
 
 # Part 2 streaming output is generated locally.
+/streaming/run_*/
 /streaming/checkpoints/*
 !/streaming/checkpoints/.gitkeep
 /streaming/bad_records/*

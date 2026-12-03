@@ -157,3 +157,71 @@ We can change Spark settings present  in `config/spark-defaults.conf` the defaul
 ## 11. Reading about set source and licence
 
 Dataset sources, licence terms and download details are in [data/README.md](data/README.md).
+
+
+---
+
+# Part 2: Velocity (Streaming)
+
+The Part 2 notebook is `notebooks/DPA_Velocity_Part2.ipynb`. It answers these questions:
+
+1. Can those patterns be detected as network traffic arrives in real time?
+2. How do different streaming time windows affect detection delay and alert quality?
+
+```text
+CIC-DDoS2019 CSV -> scripts/stream_producer.py -> Kafka (network-events)
+    -> Spark: parse, clean, deduplicate, join Part 1 tables, event-time windows -> Parquet
+```
+
+Everything needed for the subset run is in the repository. You do not have to run Part 1 first.
+
+## 1. Start Kafka and Jupyter
+
+```sh
+docker compose up --build -d
+docker compose ps
+```
+
+`sentinel-kafka` must be healthy. `sentinel-kafka-init` creates the topic and then stops, which is normal. Docker should have about 8 GB of memory. Shut down the Part 1 notebook kernel before starting Part 2.
+
+## 2. Run the streaming notebook
+
+Open `notebooks/DPA_Velocity_Part2.ipynb` in [JupyterLab](http://127.0.0.1:8888/lab?token=sentinel-local) and select **Kernel -> Restart Kernel and Run All Cells**. It takes about 10 to 15 minutes.
+
+The notebook starts the producer, stops and restarts the queries from their checkpoints, checks that no message was lost or repeated, tests four watermarks and prints the results.
+
+- `USE_SUBSET = True` replays the recorded sample in `data/streaming_subset/` (more than four hours of event time).
+- `USE_SUBSET = False` replays the full files. Set `DOWNLOAD_DATA = True` if they are missing (about 6.2 GB). The alert thresholds were chosen for the subset, so choose them again for the full files.
+
+Results, charts, rejected records and checkpoints are saved in `streaming/run_subset/` or `streaming/run_full/`.
+
+## 3. Run the producer by hand (optional)
+
+The notebook already does this. These commands are useful to look at the stream yourself.
+
+```sh
+# Replay the sample once, one hour of data per minute
+docker compose exec jupyter python scripts/stream_producer.py --once
+
+# Two hours per minute, with late, repeated and bad messages
+docker compose exec jupyter python scripts/stream_producer.py --once --speed 120 --late-prob 0.05 --max-lateness 60 --duplicate-prob 0.01 --malformed-prob 0.005
+
+# Replay in real time, repeating until Ctrl-C
+docker compose exec jupyter python scripts/stream_producer.py --speed 1
+
+# Print five events without Kafka
+docker compose exec jupyter python scripts/stream_producer.py --dry-run --limit 5
+```
+
+The source is a recorded dataset, not a live API, so the producer always replays. `--speed` is the number of event-time seconds sent per real second, and the original timestamps are never changed. Do not run the producer by hand while the notebook is running, because both use the same topic.
+
+## 4. Tables from Part 1
+
+- `data/part1_traffic_baseline/`: median and 95th percentile packet rate of normal Part 1 traffic, per protocol.
+- `data/part1_service_lookup/`: IANA service name per port and protocol.
+
+To build the baseline again after a full Part 1 run:
+
+```sh
+docker compose exec jupyter python scripts/create_part1_baseline.py
+```
