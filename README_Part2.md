@@ -8,14 +8,10 @@ We replay recorded network traffic through Kafka and use Spark Structured Stream
 
 ### 1. Can those patterns be detected as network traffic arrives in real time?
 ### 2. How do different streaming time windows affect detection delay and alert quality?
-
 #
-#
-#
-#
-
 "Those patterns" are the results of Part 1. You do not need to run Part 1 first, because the tables we use from it are already in the repository.
 
+#
 # Pre Requisites
 1. Git
 2. Docker

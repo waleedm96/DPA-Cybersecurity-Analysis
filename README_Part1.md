@@ -8,7 +8,7 @@ We use Spark to clean network traffic data, join it with IANA service names and 
 
 ### 1. What traffic patterns distinguish normal activity from attacks?
 ### 2. Which network services and traffic characteristics are associated with different attack categories?
-
+#
 
 
 
