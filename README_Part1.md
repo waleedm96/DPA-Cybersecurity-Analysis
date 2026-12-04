@@ -6,8 +6,8 @@ The Part 1 notebook is `notebooks/DPA_Volume_Part1.ipynb`.
 
 We use Spark to clean network traffic data, join it with IANA service names and we answer these questions below:
 
-1. What traffic patterns distinguish normal activity from attacks?
-2. Which network services and traffic characteristics are associated with different attack categories?
+##1. What traffic patterns distinguish normal activity from attacks?
+##2. Which network services and traffic characteristics are associated with different attack categories?
 
 # Pre Requisities
 1. Git 
