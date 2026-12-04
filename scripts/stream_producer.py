@@ -15,8 +15,11 @@ from pathlib import Path
 
 PROJECT_FOLDER = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = Path(os.getenv("STREAM_DATA_DIR", PROJECT_FOLDER / "data" / "streaming_subset"))
-TEXT_FIELDS = {
-    "flow_id", "source_ip", "destination_ip", "source_timestamp", "simillarhttp", "label"
+TEXT_FIELDS = {"flow_id", "source_ip", "destination_ip", "source_timestamp", "label"}
+# Send only the columns used by the streaming notebook.
+FIELDS = TEXT_FIELDS | {
+    "source_port", "destination_port", "protocol", "flow_duration", "total_fwd_packets",
+    "total_backward_packets", "flow_bytes_s", "flow_packets_s",
 }
 MAX_DUPLICATE_DELAY = 30.0  # Seconds
 
@@ -54,8 +57,9 @@ def read_flows(path):
             name = name.replace(" ", "_").replace(".", "_").replace("/", "_")
             if name == "timestamp":
                 name = "source_timestamp"
-            columns[header] = name
-        if not TEXT_FIELDS.issubset(columns.values()):
+            if name in FIELDS:
+                columns[header] = name
+        if not FIELDS.issubset(columns.values()):
             raise ValueError(f"{path.name}: missing expected flow columns")
 
         previous_time = None
@@ -227,7 +231,8 @@ def main():
         producer = Producer({
             "bootstrap.servers": args.bootstrap,
             "client.id": "stream-producer",
-            "message.timeout.ms": 10000,
+            "message.timeout.ms": 1800000,  # Wait if Kafka is slow.
+            "socket.timeout.ms": 30000,
             "enable.idempotence": True,
             "compression.type": "lz4",
         })
@@ -295,7 +300,7 @@ def main():
     except (OSError, ValueError, OverflowError, csv.Error) as error:
         raise SystemExit(f"Replay failed: {error}") from None
     finally:
-        pending = producer.flush(12) if producer is not None else 0
+        pending = producer.flush(1800) if producer is not None else 0
 
     if producer is None:
         print(f"Previewed {count} events.", file=sys.stderr)

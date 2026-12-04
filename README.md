@@ -186,12 +186,14 @@ docker compose ps
 
 ## 2. Run the streaming notebook
 
-Open `notebooks/DPA_Velocity_Part2.ipynb` in [JupyterLab](http://127.0.0.1:8888/lab?token=sentinel-local) and select **Kernel -> Restart Kernel and Run All Cells**. It takes about 10 to 15 minutes.
+Open `notebooks/DPA_Velocity_Part2.ipynb` in [JupyterLab](http://127.0.0.1:8888/lab?token=sentinel-local) and set `USE_SUBSET = True` in the first code cell, then select **Kernel -> Restart Kernel and Run All Cells**. The subset takes about 10 to 15 minutes.
+
+The saved notebook shows our full data results, so it has `USE_SUBSET = False`. The full files are not in the repository.
 
 The notebook starts the producer, stops and restarts the queries from their checkpoints, checks that no message was lost or repeated, tests four watermarks and prints the results.
 
 - `USE_SUBSET = True` replays the recorded sample in `data/streaming_subset/` (more than four hours of event time).
-- `USE_SUBSET = False` replays the full files. Set `DOWNLOAD_DATA = True` if they are missing (about 6.2 GB). The alert thresholds were chosen for the subset, so choose them again for the full files.
+- `USE_SUBSET = False` replays the full files. Set `DOWNLOAD_DATA = True` if they are missing (about 6.2 GB). The full run took us about two hours and needs about 20 GB of free space. The alert limits are adjusted automatically.
 
 Results, charts, rejected records and checkpoints are saved in `streaming/run_subset/` or `streaming/run_full/`.
 
