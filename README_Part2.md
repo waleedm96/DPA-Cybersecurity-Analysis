@@ -143,7 +143,7 @@ We do not have to start the producer or the streaming queries, the notebook does
 3. Notebook step 7 measures the late data and compares four watermarks.
 4. Notebook step 8 checks the alerts, compares the two time windows and answers the questions.
 
-Notebook step 6 can run for several minutes without printing anything, this is normal. A cell with `[*]` is still running.
+**Notebook step 6 can run for several minutes without printing anything, this is normal. A cell with `[*]` is still running.**
 
 
 
