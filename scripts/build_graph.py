@@ -168,6 +168,34 @@ def build_vertices(flows):
             .select("id", "host_type", *counts, "first_seen", "last_seen"))
 
 
+def build_edges(flows, start=None, end=None):
+    """One directed edge per (source host, destination host), weighted by the number of flows.
+
+    All flows between the same two hosts are added together. start and end select a time period.
+    """
+    if start is not None:
+        flows = flows.filter(F.col("event_time") >= F.lit(start).cast("timestamp"))
+    if end is not None:
+        flows = flows.filter(F.col("event_time") < F.lit(end).cast("timestamp"))
+    return (flows.groupBy(F.col("src_ip").alias("src"), F.col("dst_ip").alias("dst"))
+            .agg(F.count("*").alias("flows"),
+                 F.sum(F.col("tot_fwd_pkts") + F.col("tot_bwd_pkts")).alias("packets"),
+                 F.sum(F.col("totlen_fwd_pkts") + F.col("totlen_bwd_pkts")).alias("bytes"),
+                 F.sum(F.col("is_attack").cast("int")).alias("attack_flows"),
+                 F.sum(F.col("is_suspicious").cast("int")).alias("suspicious_flows"),
+                 F.countDistinct("dst_port").alias("ports"),
+                 F.mode("dst_port").alias("main_port"),
+                 F.mode("service_name").alias("main_service"),
+                 F.min("event_time").alias("first_seen"),
+                 F.max("event_time").alias("last_seen"))
+            .withColumn("relationship", F.lit("sends_flows")))
+
+
+def make_graph(vertices, edges):
+    from graphframes import GraphFrame
+    return GraphFrame(vertices, edges)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--subset", action="store_true", help="use the Part 1 subset tables")
@@ -189,6 +217,17 @@ def main():
     assert hosts == vertices.select("id").distinct().count(), "A host id is repeated."
     audit.step("vertices", "One vertex per host", hosts, hosts, "Every IP seen as a source or a destination")
 
+    flow_count = flows.count()
+    edges = build_edges(flows)
+    edges.write.mode("overwrite").parquet(str(folder / "edges"))
+    edges = spark.read.parquet(str(folder / "edges"))
+    pairs = edges.count()
+    assert edges.agg(F.sum("flows")).first()[0] == flow_count, "Flows were lost when building the edges."
+    audit.step("edges", "One edge per host pair", flow_count, pairs,
+               "All flows from the same source to the same destination become one weighted edge", flow_count)
+
+    graph = make_graph(vertices, edges)
+    print(f"GraphFrame: {graph.vertices.count():,} vertices, {graph.edges.count():,} edges")
     audit.save(folder / "cleaning_report.csv")
     vertices.groupBy("host_type").count().show()
     print("Saved:", folder)
