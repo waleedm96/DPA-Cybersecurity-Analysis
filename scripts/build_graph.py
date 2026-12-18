@@ -1,0 +1,199 @@
+"""Build the Part 3 host graph from the Part 1 tables.
+
+Vertices are hosts (IP addresses) and edges are hosts that sent flows to each other.
+Only the Part 1 file of 20 February 2018 has IP addresses, so the graph covers that day.
+"""
+
+import argparse
+import csv
+from pathlib import Path
+
+from pyspark import StorageLevel
+from pyspark.sql import SparkSession, functions as F
+
+PROJECT_FOLDER = Path(__file__).resolve().parents[1]
+GRAPHFRAMES_PACKAGE = "io.graphframes:graphframes-spark4_2.13:0.12.3"
+
+# The same research columns as the Part 1 cleaning, plus the host columns.
+NUMERIC_COLUMNS = ["dst_port", "protocol", "flow_duration", "tot_fwd_pkts", "tot_bwd_pkts",
+                   "totlen_fwd_pkts", "totlen_bwd_pkts", "flow_byts_s", "flow_pkts_s"]
+HOST_COLUMNS = ["flow_id", "src_ip", "src_port", "dst_ip"]
+FLOW_COLUMNS = HOST_COLUMNS + NUMERIC_COLUMNS + ["timestamp", "label", "source_file"]
+
+# The victim network of the dataset (an AWS network). All other addresses are outside hosts.
+INTERNAL_NETWORK = "172.31."
+
+
+def start_spark(app_name="DPA-Graph"):
+    spark = (SparkSession.builder.appName(app_name)
+             .config("spark.jars.packages", GRAPHFRAMES_PACKAGE)
+             .config("spark.sql.shuffle.partitions", "16")
+             .getOrCreate())
+    spark.sparkContext.setLogLevel("ERROR")
+    return spark
+
+
+def output_folder(use_subset):
+    return PROJECT_FOLDER / "graph" / ("run_subset" if use_subset else "run_full")
+
+
+class Audit:
+    """Save how many rows each step removes or changes, like the Part 1 cleaning audit."""
+
+    def __init__(self):
+        self.rows = []
+
+    def step(self, table, step, before, after, reason, modified=0):
+        self.rows.append((table, step, before, before - after, modified, after, reason))
+        print(f"{table} | {step}: {before:,} -> {after:,}; removed {before - after:,}; modified {modified:,}")
+        return after
+
+    def save(self, path):
+        with path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["table", "step", "input", "removed", "modified", "output", "reason"])
+            writer.writerows(self.rows)
+
+
+def clean_flows(spark, use_subset, audit):
+    """Read the Part 1 raw table and clean the flows that have IP addresses with the Part 1 rules."""
+    parquet = PROJECT_FOLDER / "data" / "parquet"
+    raw_folder = (parquet / "subset" if use_subset else parquet) / "raw" / "traffic"
+    if not raw_folder.is_dir():
+        raise FileNotFoundError(f"{raw_folder} is missing. Run the Part 1 notebook first.")
+
+    raw = spark.read.parquet(str(raw_folder))
+    flows = raw.filter(F.col("src_ip").isNotNull() | F.col("dst_ip").isNotNull())
+    count = audit.step("flows", "Rows with IP addresses", raw.count(), flows.count(),
+                       "Only the 20 February file has source and destination IPs")
+
+    # Part 1 rule 1: rows that did not match the CSV schema.
+    flows = flows.filter(F.col("_corrupt_record").isNull()).drop("_corrupt_record")
+    count = audit.step("flows", "Malformed records", count, flows.count(),
+                       "Same as Part 1: rows that did not match the schema")
+
+    # Part 1 rule 2: exact duplicates, compared on all source columns before selecting columns.
+    flows = flows.dropDuplicates().select(*FLOW_COLUMNS).persist(StorageLevel.DISK_ONLY)
+    count = audit.step("flows", "Duplicate records", count, flows.count(),
+                       "Same as Part 1: keep one copy of identical source rows")
+
+    # Part 1 rule 3: trim text and turn blank text into null.
+    text_columns = ["src_ip", "dst_ip", "label", "timestamp", "flow_id"]
+    needs_change = F.lit(False)
+    for column in text_columns:
+        needs_change = needs_change | (F.col(column) != F.trim(column)) | (F.trim(column) == "")
+    changed = flows.filter(needs_change).count()
+    for column in text_columns:
+        flows = flows.withColumn(column, F.when(F.trim(column) != "", F.trim(column)))
+    audit.step("flows", "Normalize text", count, count, "Same as Part 1: trim text, blank text becomes null", changed)
+
+    # Part 1 rule 4: missing required values. A flow without both hosts cannot be an edge.
+    required = HOST_COLUMNS + NUMERIC_COLUMNS + ["timestamp", "label"]
+    flows = flows.na.drop(subset=required)
+    count = audit.step("flows", "Missing required values", count, flows.count(),
+                       "Same as Part 1, plus both IP addresses are required for an edge")
+
+    # Part 1 rule 5: infinite measurements.
+    finite = F.lit(True)
+    for column in NUMERIC_COLUMNS:
+        finite = finite & (F.abs(F.col(column).cast("double")) != F.lit(float("inf")))
+    flows = flows.filter(finite)
+    count = audit.step("flows", "Infinite measurements", count, flows.count(), "Same as Part 1")
+
+    # Part 1 rule 6: impossible values. The source port is checked like the destination port.
+    valid = (F.col("dst_port").between(0, 65535) & F.col("src_port").between(0, 65535)
+             & F.col("protocol").between(0, 255))
+    for column in ["flow_duration", "tot_fwd_pkts", "tot_bwd_pkts", "totlen_fwd_pkts", "totlen_bwd_pkts",
+                   "flow_byts_s", "flow_pkts_s"]:
+        valid = valid & (F.col(column) >= 0)
+    valid = valid & ((F.col("tot_fwd_pkts") > 0) | (F.col("totlen_fwd_pkts") == 0))
+    valid = valid & ((F.col("tot_bwd_pkts") > 0) | (F.col("totlen_bwd_pkts") == 0))
+    flows = flows.filter(valid)
+    count = audit.step("flows", "Impossible measurements or codes", count, flows.count(),
+                       "Same as Part 1, plus the source port range")
+
+    # Part 1 rule 7: timestamps. The files use a 12-hour clock without AM or PM.
+    # Traffic runs from 08:00 to about 18:00, so the hours 01 to 07 are afternoon hours.
+    clock = F.coalesce(F.try_to_timestamp("timestamp", F.lit("dd/MM/yyyy HH:mm:ss")),
+                       F.try_to_timestamp("timestamp", F.lit("dd/MM/yyyy HH:mm:ss.SSSSSS")))
+    flows = flows.withColumn("clock_time", clock)
+    afternoon = F.hour("clock_time") < 8
+    changed = flows.filter(afternoon).count()
+    flows = (flows.withColumn("event_time", F.when(afternoon, F.col("clock_time") + F.expr("INTERVAL 12 HOURS"))
+                              .otherwise(F.col("clock_time")))
+             .filter(F.col("event_time").isNotNull()
+                     & (F.to_date("event_time") == F.lit("2018-02-20").cast("date")))
+             .drop("clock_time", "timestamp"))
+    count = audit.step("flows", "Parse timestamps (12-hour clock)", count, flows.count(),
+                       "Same date check as Part 1; hours 01-07 are afternoon hours (+12 h)", changed)
+
+    # Same protocol names as Part 1, then the two Part 1 tables.
+    flows = flows.withColumn("transport_protocol",
+                             F.when(F.col("protocol") == 6, "tcp").when(F.col("protocol") == 17, "udp"))
+    services = (spark.read.parquet(str(PROJECT_FOLDER / "data" / "part1_service_lookup"))
+                .withColumnRenamed("port_number", "dst_port"))
+    baseline = (spark.read.parquet(str(PROJECT_FOLDER / "data" / "part1_traffic_baseline"))
+                .select("transport_protocol", "normal_p95_packet_rate"))
+    flows = (flows.join(F.broadcast(services), ["dst_port", "transport_protocol"], "left")
+             .join(F.broadcast(baseline), "transport_protocol", "left")
+             .withColumn("is_attack", F.col("label") != "Benign")
+             # Same rule as the Part 2 alerts: faster than 95% of normal Part 1 traffic.
+             .withColumn("is_suspicious", F.coalesce(F.col("flow_pkts_s") > F.col("normal_p95_packet_rate"),
+                                                     F.lit(False)))
+             .drop("normal_p95_packet_rate"))
+    return flows
+
+
+def build_vertices(flows):
+    """One row per host. Attack counts come from the labels and are only used to check results."""
+    sent = (flows.groupBy(F.col("src_ip").alias("id"))
+            .agg(F.count("*").alias("flows_sent"),
+                 F.sum(F.col("is_attack").cast("int")).alias("attack_flows_sent"),
+                 F.sum(F.col("is_suspicious").cast("int")).alias("suspicious_flows_sent"),
+                 F.min("event_time").alias("first_sent"), F.max("event_time").alias("last_sent")))
+    received = (flows.groupBy(F.col("dst_ip").alias("id"))
+                .agg(F.count("*").alias("flows_received"),
+                     F.sum(F.col("is_attack").cast("int")).alias("attack_flows_received"),
+                     F.sum(F.col("is_suspicious").cast("int")).alias("suspicious_flows_received"),
+                     F.countDistinct("dst_port").alias("ports_received"),
+                     F.min("event_time").alias("first_received"), F.max("event_time").alias("last_received")))
+    counts = ["flows_sent", "attack_flows_sent", "suspicious_flows_sent",
+              "flows_received", "attack_flows_received", "suspicious_flows_received", "ports_received"]
+    return (sent.join(received, "id", "full_outer")
+            .fillna(0, subset=counts)
+            .withColumn("host_type", F.when(F.col("id").startswith(INTERNAL_NETWORK), "internal")
+                        .otherwise("external"))
+            .withColumn("first_seen", F.least("first_sent", "first_received"))
+            .withColumn("last_seen", F.greatest("last_sent", "last_received"))
+            .select("id", "host_type", *counts, "first_seen", "last_seen"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--subset", action="store_true", help="use the Part 1 subset tables")
+    args = parser.parse_args()
+
+    spark = start_spark()
+    folder = output_folder(args.subset)
+    folder.mkdir(parents=True, exist_ok=True)
+    audit = Audit()
+
+    flows = clean_flows(spark, args.subset, audit)
+    flows.write.mode("overwrite").parquet(str(folder / "flows"))
+    flows = spark.read.parquet(str(folder / "flows"))
+
+    vertices = build_vertices(flows)
+    vertices.write.mode("overwrite").parquet(str(folder / "vertices"))
+    vertices = spark.read.parquet(str(folder / "vertices"))
+    hosts = vertices.count()
+    assert hosts == vertices.select("id").distinct().count(), "A host id is repeated."
+    audit.step("vertices", "One vertex per host", hosts, hosts, "Every IP seen as a source or a destination")
+
+    audit.save(folder / "cleaning_report.csv")
+    vertices.groupBy("host_type").count().show()
+    print("Saved:", folder)
+    spark.stop()
+
+
+if __name__ == "__main__":
+    main()
