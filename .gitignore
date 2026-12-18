@@ -27,6 +27,10 @@
 /streaming/results/*
 !/streaming/results/.gitkeep
 
+# Part 3 graph output is generated locally. The course TP folder is only a local reference.
+/graph/run_*/
+/GraphTP/
+
 # Python and Jupyter
 __pycache__/
 *.py[cod]

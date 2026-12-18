@@ -5,6 +5,8 @@ pandas==2.3.3
 seaborn==0.13.2
 pyarrow==25.0.0
 confluent-kafka==2.12.2
+# GraphFrames for Part 3 (Python part; the Spark part is downloaded in the Dockerfile).
+graphframes-py==0.12.3
 
 # Google Drive dataset downloader.
 gdown==6.5.2

@@ -96,7 +96,7 @@ If the Part 1 notebook is open, select **Kernel -> Shut Down Kernel** in it firs
 
 These settings are present at the top of the first code cell of our notebook.
 
-**Important: the saved notebook has `USE_SUBSET = False` because it shows our full data results. Change it to `True` to run the included sample.** Otherwise the first cell stops with `No CSV files found`.
+**Important: the saved notebook shows our full data results, but it is set to `USE_SUBSET = True`, so Run All uses the included sample. Set it to `False` only for the full data.**
 
 **Option 1: Included sample, no need to download the dataset (recommended)**
 
