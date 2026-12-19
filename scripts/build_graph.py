@@ -196,6 +196,44 @@ def make_graph(vertices, edges):
     return GraphFrame(vertices, edges)
 
 
+def structural_cleaning(vertices, edges, flow_count, audit, min_component_size=3):
+    """Check the structural problems of the assignment and count what each step removes."""
+    v, e = vertices.count(), edges.count()
+
+    # Dangling edges: the source or destination is not a vertex.
+    ids = vertices.select("id")
+    edges = (edges.join(ids.withColumnRenamed("id", "src"), "src", "left_semi")
+             .join(ids.withColumnRenamed("id", "dst"), "dst", "left_semi"))
+    e = audit.step("edges", "Dangling edges", e, edges.count(), "Both ends must be vertices")
+
+    # Self-loops: a host sending to itself is not a relation between two hosts.
+    edges = edges.filter(F.col("src") != F.col("dst"))
+    e = audit.step("edges", "Self-loops", e, edges.count(), "Dropped: a host talking to itself is not a link")
+
+    # Duplicate edges: the same (src, dst) twice. Parallel flows were already added into one edge.
+    edges = edges.dropDuplicates(["src", "dst"])
+    parallel = edges.filter(F.col("flows") > 1).count()
+    e = audit.step("edges", "Duplicate and parallel edges", e, edges.count(),
+                   f"Duplicates dropped; {flow_count:,} flows were added into one edge per pair", parallel)
+
+    # Isolated vertices: hosts left without any edge.
+    linked = edges.select(F.col("src").alias("id")).union(edges.select(F.col("dst").alias("id"))).distinct()
+    vertices = vertices.join(linked, "id", "left_semi")
+    v = audit.step("vertices", "Isolated vertices", v, vertices.count(), "Dropped: a host without edges")
+
+    # Very small components: checked with connected components (directions ignored).
+    components = make_graph(vertices, edges).connectedComponents()
+    sizes = components.groupBy("component").agg(F.count("*").alias("size"))
+    keep = components.join(sizes.filter(F.col("size") >= min_component_size), "component").select("id")
+    vertices = vertices.join(keep, "id", "left_semi")
+    edges = edges.join(keep.withColumnRenamed("id", "src"), "src", "left_semi")
+    v = audit.step("vertices", f"Components smaller than {min_component_size} hosts", v, vertices.count(),
+                   "Dropped: the only one is 8.6.0.1-8.0.6.4, ARP frames (protocol 0, no bytes), not IP hosts")
+    e = audit.step("edges", f"Components smaller than {min_component_size} hosts", e, edges.count(),
+                   "The edge of the dropped component")
+    return vertices, edges
+
+
 def folder_size_mb(path):
     return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) / 1024 ** 2
 
@@ -252,7 +290,13 @@ def main():
     audit.step("edges", "One edge per host pair", flow_count, pairs,
                "All flows from the same source to the same destination become one weighted edge", flow_count)
 
-    graph = make_graph(vertices, edges)
+    spark.sparkContext.setCheckpointDir("/tmp/graph-checkpoints")   # needed by connected components
+    vertices, edges = structural_cleaning(vertices, edges, flow_count, audit)
+    vertices.write.mode("overwrite").parquet(str(folder / "clean_vertices"))
+    edges.write.mode("overwrite").parquet(str(folder / "clean_edges"))
+
+    graph = make_graph(spark.read.parquet(str(folder / "clean_vertices")),
+                       spark.read.parquet(str(folder / "clean_edges")))
     print(f"GraphFrame: {graph.vertices.count():,} vertices, {graph.edges.count():,} edges")
     audit.save(folder / "cleaning_report.csv")
     vertices.groupBy("host_type").count().show()
