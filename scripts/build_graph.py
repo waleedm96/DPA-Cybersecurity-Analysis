@@ -348,6 +348,40 @@ def repair_labels(flows, graph, audit):
     return flows
 
 
+def degree_table(graph):
+    """Number of links (degree) and number of flows (weighted degree) of each host."""
+    flows_in = graph.edges.groupBy(F.col("dst").alias("id")).agg(F.sum("flows").alias("flows_in"))
+    flows_out = graph.edges.groupBy(F.col("src").alias("id")).agg(F.sum("flows").alias("flows_out"))
+    return (graph.vertices.select("id", "host_type", "attack_flows_sent", "attack_flows_received")
+            .join(graph.inDegrees, "id", "left").join(graph.outDegrees, "id", "left")
+            .join(flows_in, "id", "left").join(flows_out, "id", "left")
+            .fillna(0, subset=["inDegree", "outDegree", "flows_in", "flows_out"]))
+
+
+def heavy_graph(graph, quantile=0.999):
+    """The heaviest edges only (top 0.1% by flows), so motifs stay small around hubs."""
+    threshold = graph.edges.approxQuantile("flows", [quantile], 0.0)[0]
+    return threshold, make_graph(graph.vertices, graph.edges.filter(F.col("flows") >= threshold))
+
+
+def fan_in(graph):
+    """Motif (a)-[e1]->(c); (b)-[e2]->(c): several hosts sending to the same host."""
+    pairs = (graph.find("(a)-[e1]->(c); (b)-[e2]->(c)").filter("a.id < b.id")
+             .groupBy(F.col("c.id").alias("id"), F.col("c.host_type").alias("host_type"))
+             .agg(F.count("*").alias("sender_pairs"),
+                  F.sum(((F.col("a.host_type") == "external") & (F.col("b.host_type") == "external")).cast("int"))
+                  .alias("external_pairs")))
+    senders = graph.edges.groupBy(F.col("dst").alias("id")).agg(F.count("*").alias("senders"),
+                                                               F.sum("flows").alias("flows"),
+                                                               F.sum("attack_flows").alias("attack_flows"))
+    return pairs.join(senders, "id").orderBy(F.desc("senders"))
+
+
+def reciprocal_pairs(graph):
+    """Motif (a)-[e1]->(b); (b)-[e2]->(a): two hosts that both send flows to each other."""
+    return graph.find("(a)-[e1]->(b); (b)-[e2]->(a)").filter("a.id < b.id")
+
+
 def folder_size_mb(path):
     return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) / 1024 ** 2
 
