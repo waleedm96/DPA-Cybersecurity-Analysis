@@ -23,6 +23,9 @@ FLOW_COLUMNS = HOST_COLUMNS + NUMERIC_COLUMNS + ["timestamp", "label", "source_f
 # The victim network of the dataset (an AWS network). All other addresses are outside hosts.
 INTERNAL_NETWORK = "172.31."
 
+# Weak edges: a pair of hosts with a single flow is one contact, not a relation (see Part 8).
+MIN_EDGE_FLOWS = 2
+
 
 def start_spark(app_name="DPA-Graph"):
     spark = (SparkSession.builder.appName(app_name)
@@ -234,6 +237,39 @@ def structural_cleaning(vertices, edges, flow_count, audit, min_component_size=3
     return vertices, edges
 
 
+def threshold_table(graph, thresholds=(1, 2, 3, 5, 10)):
+    """What each minimum number of flows per edge would keep."""
+    edges = graph.edges.cache()
+    total = edges.agg(F.sum("flows"), F.sum("suspicious_flows")).first()
+    rows = []
+    for minimum in thresholds:
+        kept = edges.filter(F.col("flows") >= minimum)
+        hosts = kept.select(F.col("src").alias("id")).union(kept.select(F.col("dst").alias("id"))).distinct()
+        kept_vertices = graph.vertices.join(hosts, "id", "left_semi")
+        sums = kept.agg(F.sum("flows"), F.sum("suspicious_flows")).first()
+        components = make_graph(kept_vertices, kept).connectedComponents().select("component").distinct().count()
+        rows.append({"min_flows": minimum, "edges": kept.count(), "hosts": kept_vertices.count(),
+                     "internal_hosts": kept_vertices.filter(F.col("host_type") == "internal").count(),
+                     "flows_kept_%": round(100 * sums[0] / total[0], 2),
+                     "suspicious_kept_%": round(100 * (sums[1] or 0) / total[1], 2),
+                     "attack_edges": kept.filter(F.col("attack_flows") > 0).count(),
+                     "components": components})
+    edges.unpersist()
+    return rows
+
+
+def drop_weak_edges(vertices, edges, audit, min_flows=MIN_EDGE_FLOWS):
+    """Keep the edges with at least min_flows flows, then drop the hosts left without edges."""
+    e, v = edges.count(), vertices.count()
+    edges = edges.filter(F.col("flows") >= min_flows)
+    audit.step("edges", f"Weak edges (fewer than {min_flows} flows)", e, edges.count(),
+               "Dropped: a single flow between two hosts is one contact, not a relation")
+    linked = edges.select(F.col("src").alias("id")).union(edges.select(F.col("dst").alias("id"))).distinct()
+    vertices = vertices.join(linked, "id", "left_semi")
+    audit.step("vertices", "Hosts left without edges", v, vertices.count(), "Dropped: only weak edges")
+    return vertices, edges
+
+
 def folder_size_mb(path):
     return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) / 1024 ** 2
 
@@ -290,13 +326,18 @@ def run_build(spark, use_subset):
     vertices, edges = structural_cleaning(vertices, edges, flow_count, audit)
     vertices.write.mode("overwrite").parquet(str(folder / "clean_vertices"))
     edges.write.mode("overwrite").parquet(str(folder / "clean_edges"))
+
+    vertices, edges = drop_weak_edges(spark.read.parquet(str(folder / "clean_vertices")),
+                                      spark.read.parquet(str(folder / "clean_edges")), audit)
+    vertices.write.mode("overwrite").parquet(str(folder / "strong_vertices"))
+    edges.write.mode("overwrite").parquet(str(folder / "strong_edges"))
     audit.save(folder / "cleaning_report.csv")
     return folder
 
 
-def load_graph(spark, folder, clean=True):
-    """Read a saved graph. clean=False gives the graph before the structural cleaning."""
-    prefix = "clean_" if clean else ""
+def load_graph(spark, folder, stage="strong"):
+    """Read a saved graph: "raw" (before cleaning), "clean" (structure cleaned) or "strong" (no weak edges)."""
+    prefix = {"raw": "", "clean": "clean_", "strong": "strong_"}[stage]
     return make_graph(spark.read.parquet(str(folder / f"{prefix}vertices")),
                       spark.read.parquet(str(folder / f"{prefix}edges")))
 
