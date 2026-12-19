@@ -382,6 +382,36 @@ def reciprocal_pairs(graph):
     return graph.find("(a)-[e1]->(b); (b)-[e2]->(a)").filter("a.id < b.id")
 
 
+def weighted_pagerank(graph, weight="flows", reset=0.15, iterations=10, reverse=False):
+    """PageRank where a host gives its rank to its destinations in proportion to the edge weight.
+
+    GraphFrames pageRank ignores edge weights, so we write the power iteration with DataFrames.
+    weight=None gives every edge the same weight (normal PageRank). reverse=True turns the edges
+    around, so a host is important when it sends to important hosts. The ranks add up to 1.
+    """
+    edges = graph.edges.select("src", "dst", (F.lit(1) if weight is None else F.col(weight)).alias("w"))
+    if reverse:
+        edges = edges.select(F.col("dst").alias("src"), F.col("src").alias("dst"), "w")
+    vertices = graph.vertices.select("id")
+    n = vertices.count()
+    out_weight = edges.groupBy("src").agg(F.sum("w").alias("out_w"))
+    links = edges.join(out_weight, "src").select("src", "dst", (F.col("w") / F.col("out_w")).alias("share")).cache()
+    senders = out_weight.select(F.col("src").alias("id"))
+    ranks = vertices.withColumn("pagerank", F.lit(1.0 / n))
+    for _ in range(iterations):
+        # Hosts that send nothing give their rank to all hosts, as in the usual PageRank.
+        dangling = ranks.join(senders, "id", "left_anti").agg(F.sum("pagerank")).first()[0] or 0.0
+        received = (links.join(ranks.withColumnRenamed("id", "src"), "src")
+                    .groupBy(F.col("dst").alias("id"))
+                    .agg(F.sum(F.col("pagerank") * F.col("share")).alias("received")))
+        ranks = (vertices.join(received, "id", "left").fillna(0.0, subset=["received"])
+                 .select("id", (F.lit(reset / n) + (1 - reset) * (F.col("received") + F.lit(dangling / n)))
+                         .alias("pagerank"))
+                 .localCheckpoint())                               # keeps the plan short at each iteration
+    links.unpersist()
+    return ranks
+
+
 def folder_size_mb(path):
     return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) / 1024 ** 2
 
