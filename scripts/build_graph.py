@@ -260,17 +260,13 @@ def size_report(graph, folder):
     return summary, rows, distribution, degrees
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--subset", action="store_true", help="use the Part 1 subset tables")
-    args = parser.parse_args()
-
-    spark = start_spark()
-    folder = output_folder(args.subset)
+def run_build(spark, use_subset):
+    """Clean the flows, build the vertices and edges, clean the structure and save everything."""
+    folder = output_folder(use_subset)
     folder.mkdir(parents=True, exist_ok=True)
     audit = Audit()
 
-    flows = clean_flows(spark, args.subset, audit)
+    flows = clean_flows(spark, use_subset, audit)
     flows.write.mode("overwrite").parquet(str(folder / "flows"))
     flows = spark.read.parquet(str(folder / "flows"))
 
@@ -294,12 +290,27 @@ def main():
     vertices, edges = structural_cleaning(vertices, edges, flow_count, audit)
     vertices.write.mode("overwrite").parquet(str(folder / "clean_vertices"))
     edges.write.mode("overwrite").parquet(str(folder / "clean_edges"))
-
-    graph = make_graph(spark.read.parquet(str(folder / "clean_vertices")),
-                       spark.read.parquet(str(folder / "clean_edges")))
-    print(f"GraphFrame: {graph.vertices.count():,} vertices, {graph.edges.count():,} edges")
     audit.save(folder / "cleaning_report.csv")
-    vertices.groupBy("host_type").count().show()
+    return folder
+
+
+def load_graph(spark, folder, clean=True):
+    """Read a saved graph. clean=False gives the graph before the structural cleaning."""
+    prefix = "clean_" if clean else ""
+    return make_graph(spark.read.parquet(str(folder / f"{prefix}vertices")),
+                      spark.read.parquet(str(folder / f"{prefix}edges")))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--subset", action="store_true", help="use the Part 1 subset tables")
+    args = parser.parse_args()
+
+    spark = start_spark()
+    folder = run_build(spark, args.subset)
+    graph = load_graph(spark, folder)
+    print(f"GraphFrame: {graph.vertices.count():,} vertices, {graph.edges.count():,} edges")
+    graph.vertices.groupBy("host_type").count().show()
     print("Saved:", folder)
     spark.stop()
 
