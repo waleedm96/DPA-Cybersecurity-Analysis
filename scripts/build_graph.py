@@ -26,6 +26,10 @@ INTERNAL_NETWORK = "172.31."
 # Weak edges: a pair of hosts with a single flow is one contact, not a relation (see Part 8).
 MIN_EDGE_FLOWS = 2
 
+# Labels used by the data quality rules (see Part 9).
+HTTP_ATTACK = "DDoS attacks-LOIC-HTTP"
+UDP_ATTACK = "DDoS attacks-LOIC-UDP"
+
 
 def start_spark(app_name="DPA-Graph"):
     spark = (SparkSession.builder.appName(app_name)
@@ -190,7 +194,11 @@ def build_edges(flows, start=None, end=None):
                  F.mode("dst_port").alias("main_port"),
                  F.mode("service_name").alias("main_service"),
                  F.min("event_time").alias("first_seen"),
-                 F.max("event_time").alias("last_seen"))
+                 F.max("event_time").alias("last_seen"),
+                 # Attack label and protocol of the attack flows, for example "DDoS attacks-LOIC-HTTP/tcp".
+                 F.array_sort(F.collect_set(F.when(F.col("is_attack"),
+                                                   F.concat_ws("/", "label", "transport_protocol"))))
+                 .alias("attack_types"))
             .withColumn("relationship", F.lit("sends_flows")))
 
 
@@ -270,6 +278,76 @@ def drop_weak_edges(vertices, edges, audit, min_flows=MIN_EDGE_FLOWS):
     return vertices, edges
 
 
+def rule1_violations(graph):
+    """Rule 1. Pattern (a)-[e]->(b): if e has HTTP attack flows, they use TCP (HTTP runs over TCP)."""
+    return (graph.find("(a)-[e]->(b)")
+            .filter(F.array_contains("e.attack_types", f"{HTTP_ATTACK}/udp"))
+            .select(F.col("a.id").alias("src"), F.col("b.id").alias("dst"),
+                    F.col("e.flows").alias("flows"), F.col("e.attack_types").alias("attack_types")))
+
+
+def rule2_violations(graph):
+    """Rule 2. Pattern (a)-[e1]->(b); (b)-[e2]->(a): if e1 is an attack, the replies on e2 have its label.
+
+    This gives the candidate pairs; reply_flows then keeps the flows of e2 sent during the attack.
+    """
+    return (graph.find("(a)-[e1]->(b); (b)-[e2]->(a)")
+            .filter((F.size("e1.attack_types") > 0) & (F.col("e2.attack_flows") < F.col("e2.flows")))
+            .select(F.col("a.id").alias("src"), F.col("b.id").alias("dst"),
+                    F.col("e1.attack_types").alias("attack_types"),
+                    F.col("e2.flows").alias("reply_flows"), F.col("e2.attack_flows").alias("reply_attack_flows")))
+
+
+def reply_flows(flows, pairs):
+    """Benign flows sent back on (b)->(a), with the same protocol and during the attack on b.
+
+    The time of the attack is taken over all attackers of b, because a sample keeps only a few
+    attack flows of each pair.
+    """
+    pairs = pairs.selectExpr("src AS src_ip", "dst AS dst_ip")
+    attacked = (flows.filter("is_attack").join(F.broadcast(pairs), ["src_ip", "dst_ip"], "left_semi")
+                .groupBy("dst_ip", "transport_protocol")
+                .agg(F.mode("label").alias("attack_label"), F.min("event_time").alias("attack_start"),
+                     F.max("event_time").alias("attack_end")))
+    replies = (pairs.join(attacked, "dst_ip")                     # (attacker, victim) with the attack times
+               .selectExpr("dst_ip AS src_ip", "src_ip AS dst_ip", "transport_protocol", "attack_label",
+                           "attack_start", "attack_end"))
+    return (flows.filter(~F.col("is_attack"))
+            .join(F.broadcast(replies), ["src_ip", "dst_ip", "transport_protocol"])
+            .filter(F.col("event_time").between(F.col("attack_start"), F.col("attack_end"))))
+
+
+def repair_labels(flows, graph, audit):
+    """Find the flows that break the two rules with motifs on the graph and give them the right label."""
+    flows = flows.withColumn("original_label", F.col("label"))
+    count = flows.count()
+
+    # Rule 1: the UDP flows labelled as the HTTP attack are the documented LOIC-UDP attack (13:13-13:32).
+    pairs = rule1_violations(graph).select("src", "dst").withColumn("rule1", F.lit(True))
+    fix = (F.coalesce(F.col("rule1"), F.lit(False)) & (F.col("label") == HTTP_ATTACK)
+           & (F.col("transport_protocol") == "udp"))
+    flows = (flows.join(F.broadcast(pairs.withColumnRenamed("src", "src_ip").withColumnRenamed("dst", "dst_ip")),
+                        ["src_ip", "dst_ip"], "left")
+             .withColumn("label", F.when(fix, F.lit(UDP_ATTACK)).otherwise(F.col("label"))).drop("rule1"))
+    changed = flows.filter(F.col("label") != F.col("original_label")).count()
+    audit.step("flows", "Rule 1: HTTP attack flows use TCP", count, count,
+               "UDP flows labelled LOIC-HTTP get the LOIC-UDP label", changed)
+
+    # Rule 2: the replies of the victim to the attackers were labelled Benign.
+    pairs = rule2_violations(graph).select("src", "dst")
+    replies = (reply_flows(flows, pairs).select("src_ip", "dst_ip", "flow_id", "event_time", "attack_label")
+               .dropDuplicates(["src_ip", "dst_ip", "flow_id", "event_time"]).withColumn("rule2", F.lit(True)))
+    flows = (flows.join(replies, ["src_ip", "dst_ip", "flow_id", "event_time"], "left")
+             .withColumn("label", F.when(F.col("rule2") & (F.col("label") == "Benign"), F.col("attack_label"))
+                         .otherwise(F.col("label")))
+             .drop("rule2", "attack_label")
+             .withColumn("is_attack", F.col("label") != "Benign"))
+    changed_now = flows.filter(F.col("label") != F.col("original_label")).count()
+    audit.step("flows", "Rule 2: replies to an attack have its label", count, flows.count(),
+               "Benign flows sent back to the attackers during the attack get the attack label", changed_now - changed)
+    return flows
+
+
 def folder_size_mb(path):
     return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) / 1024 ** 2
 
@@ -331,13 +409,31 @@ def run_build(spark, use_subset):
                                       spark.read.parquet(str(folder / "clean_edges")), audit)
     vertices.write.mode("overwrite").parquet(str(folder / "strong_vertices"))
     edges.write.mode("overwrite").parquet(str(folder / "strong_edges"))
+
+    # Data quality rules: find with motifs, repair the labels, then build the attack counts again.
+    strong = load_graph(spark, folder, "strong")
+    repaired = repair_labels(flows, strong, audit)
+    repaired.write.mode("overwrite").parquet(str(folder / "repaired_flows"))
+    repaired = spark.read.parquet(str(folder / "repaired_flows"))
+    vertices = build_vertices(repaired).join(strong.vertices.select("id"), "id", "left_semi")
+    edges = build_edges(repaired).join(strong.edges.select("src", "dst"), ["src", "dst"], "left_semi")
+    vertices.write.mode("overwrite").parquet(str(folder / "final_vertices"))
+    edges.write.mode("overwrite").parquet(str(folder / "final_edges"))
+    final = load_graph(spark, folder)
+    assert final.vertices.count() == strong.vertices.count() and final.edges.count() == strong.edges.count()
+    before, after = rule1_violations(strong).count(), rule1_violations(final).count()
+    audit.step("edges", "Rule 1 check with motifs", before, after, "Edges that break the rule, before and after")
+    before = reply_flows(flows, rule2_violations(strong).select("src", "dst")).count()
+    after = reply_flows(repaired, rule2_violations(final).select("src", "dst")).count()
+    audit.step("flows", "Rule 2 check with motifs", before, after, "Flows that break the rule, before and after")
     audit.save(folder / "cleaning_report.csv")
     return folder
 
 
-def load_graph(spark, folder, stage="strong"):
-    """Read a saved graph: "raw" (before cleaning), "clean" (structure cleaned) or "strong" (no weak edges)."""
-    prefix = {"raw": "", "clean": "clean_", "strong": "strong_"}[stage]
+def load_graph(spark, folder, stage="final"):
+    """Read a saved graph: "raw" (before cleaning), "clean" (structure cleaned), "strong" (no weak edges)
+    or "final" (labels repaired by the data quality rules)."""
+    prefix = {"raw": "", "clean": "clean_", "strong": "strong_", "final": "final_"}[stage]
     return make_graph(spark.read.parquet(str(folder / f"{prefix}vertices")),
                       spark.read.parquet(str(folder / f"{prefix}edges")))
 
