@@ -20,3 +20,6 @@ __pycache__/
 # Data is mounted from the computer at runtime.
 data/
 reports/
+streaming/run_*/
+graph/run_*/
+GraphTP/

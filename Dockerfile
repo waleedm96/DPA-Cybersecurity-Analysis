@@ -20,3 +20,6 @@ WORKDIR /home/jovyan/Dpa-Cybersecurity-Analysis
 
 # Install project-specific dependencies
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Download the GraphFrames library for Spark 4 once, so Part 3 does not download it at every run.
+RUN python -c "from pyspark.sql import SparkSession; SparkSession.builder.master('local[1]').config('spark.jars.packages', 'io.graphframes:graphframes-spark4_2.13:0.12.3').getOrCreate().stop()"
