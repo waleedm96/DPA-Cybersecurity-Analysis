@@ -93,7 +93,7 @@ This uses the 100,394 flows with IP addresses of the Part 1 sample. It takes abo
 USE_SUBSET = False
 REBUILD_GRAPH = True
 ```
-This uses the 7,948,748 flows of 20 February 2018. It took us about 30 minutes, 11 of them to build the graph.
+This uses the 7,948,748 flows of 20 February 2018. It took us about 17 minutes, most of it to build the graph.
 
 
 
@@ -102,7 +102,7 @@ This uses the 7,948,748 flows of 20 February 2018. It took us about 30 minutes, 
 ```python
 REBUILD_GRAPH = False
 ```
-This reads the graph saved by the last run of the same dataset option and skips the 11 minutes of building on the full data.
+This reads the graph saved by the last run of the same dataset option and skips the building of the graph.
 
 
 
