@@ -196,6 +196,32 @@ def make_graph(vertices, edges):
     return GraphFrame(vertices, edges)
 
 
+def folder_size_mb(path):
+    return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) / 1024 ** 2
+
+
+def size_report(graph, folder):
+    """Vertices, edges, density and degree distribution of a graph."""
+    vertices, edges = graph.vertices.count(), graph.edges.count()
+    density = edges / (vertices * (vertices - 1))              # directed graph without self-loops
+    degrees = (graph.vertices.select("id")
+               .join(graph.inDegrees, "id", "left").join(graph.outDegrees, "id", "left")
+               .fillna(0, subset=["inDegree", "outDegree"])
+               .withColumn("degree", F.col("inDegree") + F.col("outDegree")))
+    rows = []
+    for column in ["inDegree", "outDegree", "degree"]:
+        q = degrees.approxQuantile(column, [0.5, 0.9, 0.99], 0.0)
+        stats = degrees.agg(F.avg(column).alias("mean"), F.max(column).alias("max"),
+                            F.sum((F.col(column) == 0).cast("int")).alias("zero")).first()
+        rows.append((column, round(stats["mean"], 2), int(q[0]), int(q[1]), int(q[2]), int(stats["max"]),
+                     int(stats["zero"])))
+    distribution = (degrees.groupBy("degree").count().orderBy("degree"))
+    summary = {"vertices": vertices, "edges": edges, "density": density,
+               "edges_mb": round(folder_size_mb(folder / "edges"), 1),
+               "vertices_mb": round(folder_size_mb(folder / "vertices"), 1)}
+    return summary, rows, distribution, degrees
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--subset", action="store_true", help="use the Part 1 subset tables")
