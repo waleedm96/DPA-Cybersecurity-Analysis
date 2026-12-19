@@ -30,6 +30,12 @@ MIN_EDGE_FLOWS = 2
 HTTP_ATTACK = "DDoS attacks-LOIC-HTTP"
 UDP_ATTACK = "DDoS attacks-LOIC-UDP"
 
+# Periods of the same length (65 minutes) for Part 12. The attack period is the documented
+# DDoS-LOIC-HTTP time; the first normal period is the hour before it, the second one is in the afternoon.
+PERIODS = {"normal (09:00-10:05)": ("2018-02-20 09:00:00", "2018-02-20 10:05:00"),
+           "attack (10:12-11:17)": ("2018-02-20 10:12:00", "2018-02-20 11:17:00"),
+           "normal (14:00-15:05)": ("2018-02-20 14:00:00", "2018-02-20 15:05:00")}
+
 
 def start_spark(app_name="DPA-Graph"):
     spark = (SparkSession.builder.appName(app_name)
@@ -410,6 +416,43 @@ def weighted_pagerank(graph, weight="flows", reset=0.15, iterations=10, reverse=
                  .localCheckpoint())                               # keeps the plan short at each iteration
     links.unpersist()
     return ranks
+
+
+def period_graph(flows, hosts, start, end):
+    """Graph of one time period, with the same rules as the final graph (same hosts, at least 2 flows)."""
+    period = flows.filter((F.col("event_time") >= F.lit(start).cast("timestamp"))
+                          & (F.col("event_time") < F.lit(end).cast("timestamp")))
+    edges = (build_edges(period).filter(F.col("flows") >= MIN_EDGE_FLOWS)
+             .join(hosts.withColumnRenamed("id", "src"), "src", "left_semi")
+             .join(hosts.withColumnRenamed("id", "dst"), "dst", "left_semi"))
+    linked = edges.select(F.col("src").alias("id")).union(edges.select(F.col("dst").alias("id"))).distinct()
+    vertices = build_vertices(period).join(linked, "id", "left_semi")
+    return make_graph(vertices.cache(), edges.cache())
+
+
+def period_summary(graph):
+    """Size and shape of a period graph."""
+    hosts, edges = graph.vertices.count(), graph.edges.count()
+    sums = graph.edges.agg(F.sum("flows"), F.sum("attack_flows")).first()
+    degrees = degree_table(graph).agg(F.avg("inDegree"), F.max("inDegree")).first()
+    return {"hosts": hosts, "edges": edges, "flows": sums[0], "attack_flows": sums[1],
+            "density": round(edges / (hosts * (hosts - 1)), 5),
+            "mean_in_degree": round(degrees[0], 2), "max_in_degree": degrees[1],
+            "reciprocal_edges_%": round(200 * reciprocal_pairs(graph).count() / edges, 1)}
+
+
+def edge_overlap(first, second):
+    """How many hosts and edges two period graphs share (Jaccard: shared / all)."""
+    rows = {}
+    for name, a, b in [("hosts", first.vertices.select("id"), second.vertices.select("id")),
+                       ("edges", first.edges.select("src", "dst"), second.edges.select("src", "dst"))]:
+        shared, total = a.intersect(b).count(), a.union(b).distinct().count()
+        rows[f"shared_{name}"] = shared
+        rows[f"{name}_jaccard"] = round(shared / total, 3)
+    new = second.edges.join(first.edges.select("src", "dst"), ["src", "dst"], "left_anti")
+    sums = new.agg(F.count("*"), F.sum("flows"), F.sum("attack_flows")).first()
+    rows.update({"new_edges": sums[0], "flows_on_new_edges": sums[1], "attack_flows_on_new_edges": sums[2] or 0})
+    return rows
 
 
 def folder_size_mb(path):
