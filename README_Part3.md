@@ -113,7 +113,7 @@ Select **Kernel -> Restart Kernel and Run All Cells** and confirm with **Restart
 1. Notebook steps 1 to 2 read the settings and clean the flows with the Part 1 rules.
 2. Notebook steps 3 to 8 build the vertices and the edges, measure the graph, clean its structure, drop the weak edges and repair the labels with two data quality rules.
 3. Notebook steps 9 to 11 explore the graph (degrees, components, motifs), compare PageRank with and without weights, and compare a normal period with the attack period.
-4. Notebook step 12 links the results with Parts 1 and 2. The answers are at the top of the notebook.
+4. Notebook step 12 links the results with Parts 1 and 2. The answers are in step 13, at the end of the notebook.
 
 **Notebook step 2 runs for a few minutes without printing much, this is normal. A cell with `[*]` is still running.**
 
