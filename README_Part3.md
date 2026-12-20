@@ -2,7 +2,7 @@
 
 [Main README](README.md) | [Part 1 instructions](README_Part1.md) | [Part 2 instructions](README_Part2.md)
 
-The Part 3 notebook is `notebooks/DPA_Variety_Part3.ipynb`. Its code is in `scripts/build_graph.py`.
+The Part 3 notebook is `notebooks/DPA_Variety_Part3.ipynb`. Its code is in `scripts/build_graph.py`, and the charts are made by `scripts/graph_charts.py`.
 
 We turn the Part 1 traffic into a graph of hosts with GraphFrames: each host (IP address) is a vertex and each pair of hosts that sent flows to each other is an edge, weighted by the number of flows. We answer these questions below:
 
@@ -75,7 +75,7 @@ If the Part 1 or Part 2 notebook is open, select **Kernel -> Shut Down Kernel** 
 
 These settings are present at the top of the first code cell of our notebook.
 
-**Important: the saved notebook shows our full data results and is set to `USE_SUBSET = False`. To run it quickly on the sample, set it to `True`.**
+**Important: the saved notebook shows our full data results, but it is set to `USE_SUBSET = True`, so Run All uses the sample. Set it to `False` for the full data.**
 
 **Option 1: Part 1 sample (recommended)**
 
@@ -135,7 +135,8 @@ docker compose exec -u jovyan jupyter python scripts/build_graph.py
 2. `cleaning_report.csv` shows how many flows, vertices and edges each cleaning step removed or changed, and why.
 3. The graphs are saved as Parquet, one folder for vertices and one for edges at each stage: `vertices`/`edges` (built), `clean_` (structure cleaned), `strong_` (no weak edges) and `final_` (labels repaired, used for the analysis).
 4. `flows/` contains the cleaned flows and `repaired_flows/` the same flows after the data quality rules, with the old label in `original_label`.
-5. The Part 1 Parquet files stay unchanged. Running the same dataset again replaces its results.
+5. `charts/` contains the two charts of notebook step 13: `important_hosts.png` and `periods.png`.
+6. The Part 1 Parquet files stay unchanged. Running the same dataset again replaces its results.
 
 **How to check that it worked:** with the sample the notebook builds a final graph of 1,285 vertices and 6,298 edges, Rule 1 repairs 13 flows and Rule 2 repairs 16 flows, and both rules have 0 violations after the repair.
 
