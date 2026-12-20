@@ -176,8 +176,3 @@ The last two tables are already in the repository.
 5. `port is already allocated` or `Ports are not available`: another application uses port 8888. Stop it and run `docker compose up -d` again.
 6. The kernel dies or everything is very slow: shut down the other notebooks and give Docker about 8 GB of memory.
 
-
-
-## 11. Reading about dataset source and licence
-
-Dataset sources, licence terms and details are in [data/README.md](data/README.md).
