@@ -75,7 +75,7 @@ If the Part 1 or Part 2 notebook is open, select **Kernel -> Shut Down Kernel** 
 
 These settings are present at the top of the first code cell of our notebook.
 
-**Important: the saved notebook shows our full data results, but it is set to `USE_SUBSET = True`, so Run All uses the sample. Set it to `False` only for the full data.**
+**Important: the saved notebook shows our full data results and is set to `USE_SUBSET = False`. To run it quickly on the sample, set it to `True`.**
 
 **Option 1: Part 1 sample (recommended)**
 
