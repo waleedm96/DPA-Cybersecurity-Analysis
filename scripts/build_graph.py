@@ -23,6 +23,19 @@ FLOW_COLUMNS = HOST_COLUMNS + NUMERIC_COLUMNS + ["timestamp", "label", "source_f
 # The victim network of the dataset (an AWS network). All other addresses are outside hosts.
 INTERNAL_NETWORK = "172.31."
 
+# Weak edges: a pair of hosts with a single flow is one contact, not a relation (see Part 8).
+MIN_EDGE_FLOWS = 2
+
+# Labels used by the data quality rules (see Part 9).
+HTTP_ATTACK = "DDoS attacks-LOIC-HTTP"
+UDP_ATTACK = "DDoS attacks-LOIC-UDP"
+
+# Periods of the same length (65 minutes) for Part 12. The attack period is the documented
+# DDoS-LOIC-HTTP time; the first normal period is the hour before it, the second one is in the afternoon.
+PERIODS = {"normal (09:00-10:05)": ("2018-02-20 09:00:00", "2018-02-20 10:05:00"),
+           "attack (10:12-11:17)": ("2018-02-20 10:12:00", "2018-02-20 11:17:00"),
+           "normal (14:00-15:05)": ("2018-02-20 14:00:00", "2018-02-20 15:05:00")}
+
 
 def start_spark(app_name="DPA-Graph"):
     spark = (SparkSession.builder.appName(app_name)
@@ -187,7 +200,11 @@ def build_edges(flows, start=None, end=None):
                  F.mode("dst_port").alias("main_port"),
                  F.mode("service_name").alias("main_service"),
                  F.min("event_time").alias("first_seen"),
-                 F.max("event_time").alias("last_seen"))
+                 F.max("event_time").alias("last_seen"),
+                 # Attack label and protocol of the attack flows, for example "DDoS attacks-LOIC-HTTP/tcp".
+                 F.array_sort(F.collect_set(F.when(F.col("is_attack"),
+                                                   F.concat_ws("/", "label", "transport_protocol"))))
+                 .alias("attack_types"))
             .withColumn("relationship", F.lit("sends_flows")))
 
 
@@ -232,6 +249,210 @@ def structural_cleaning(vertices, edges, flow_count, audit, min_component_size=3
     e = audit.step("edges", f"Components smaller than {min_component_size} hosts", e, edges.count(),
                    "The edge of the dropped component")
     return vertices, edges
+
+
+def threshold_table(graph, thresholds=(1, 2, 3, 5, 10)):
+    """What each minimum number of flows per edge would keep."""
+    edges = graph.edges.cache()
+    total = edges.agg(F.sum("flows"), F.sum("suspicious_flows")).first()
+    rows = []
+    for minimum in thresholds:
+        kept = edges.filter(F.col("flows") >= minimum)
+        hosts = kept.select(F.col("src").alias("id")).union(kept.select(F.col("dst").alias("id"))).distinct()
+        kept_vertices = graph.vertices.join(hosts, "id", "left_semi")
+        sums = kept.agg(F.sum("flows"), F.sum("suspicious_flows")).first()
+        components = make_graph(kept_vertices, kept).connectedComponents().select("component").distinct().count()
+        rows.append({"min_flows": minimum, "edges": kept.count(), "hosts": kept_vertices.count(),
+                     "internal_hosts": kept_vertices.filter(F.col("host_type") == "internal").count(),
+                     "flows_kept_%": round(100 * sums[0] / total[0], 2),
+                     "suspicious_kept_%": round(100 * (sums[1] or 0) / total[1], 2),
+                     "attack_edges": kept.filter(F.col("attack_flows") > 0).count(),
+                     "components": components})
+    edges.unpersist()
+    return rows
+
+
+def drop_weak_edges(vertices, edges, audit, min_flows=MIN_EDGE_FLOWS):
+    """Keep the edges with at least min_flows flows, then drop the hosts left without edges."""
+    e, v = edges.count(), vertices.count()
+    edges = edges.filter(F.col("flows") >= min_flows)
+    audit.step("edges", f"Weak edges (fewer than {min_flows} flows)", e, edges.count(),
+               "Dropped: a single flow between two hosts is one contact, not a relation")
+    linked = edges.select(F.col("src").alias("id")).union(edges.select(F.col("dst").alias("id"))).distinct()
+    vertices = vertices.join(linked, "id", "left_semi")
+    audit.step("vertices", "Hosts left without edges", v, vertices.count(), "Dropped: only weak edges")
+    return vertices, edges
+
+
+def rule1_violations(graph):
+    """Rule 1. Pattern (a)-[e]->(b): if e has HTTP attack flows, they use TCP (HTTP runs over TCP)."""
+    return (graph.find("(a)-[e]->(b)")
+            .filter(F.array_contains("e.attack_types", f"{HTTP_ATTACK}/udp"))
+            .select(F.col("a.id").alias("src"), F.col("b.id").alias("dst"),
+                    F.col("e.flows").alias("flows"), F.col("e.attack_types").alias("attack_types")))
+
+
+def rule2_violations(graph):
+    """Rule 2. Pattern (a)-[e1]->(b); (b)-[e2]->(a): if e1 is an attack, the replies on e2 have its label.
+
+    This gives the candidate pairs; reply_flows then keeps the flows of e2 sent during the attack.
+    """
+    return (graph.find("(a)-[e1]->(b); (b)-[e2]->(a)")
+            .filter((F.size("e1.attack_types") > 0) & (F.col("e2.attack_flows") < F.col("e2.flows")))
+            .select(F.col("a.id").alias("src"), F.col("b.id").alias("dst"),
+                    F.col("e1.attack_types").alias("attack_types"),
+                    F.col("e2.flows").alias("reply_flows"), F.col("e2.attack_flows").alias("reply_attack_flows")))
+
+
+def reply_flows(flows, pairs):
+    """Benign flows sent back on (b)->(a), with the same protocol and during the attack on b.
+
+    The time of the attack is taken over all attackers of b, because a sample keeps only a few
+    attack flows of each pair.
+    """
+    pairs = pairs.selectExpr("src AS src_ip", "dst AS dst_ip")
+    attacked = (flows.filter("is_attack").join(F.broadcast(pairs), ["src_ip", "dst_ip"], "left_semi")
+                .groupBy("dst_ip", "transport_protocol")
+                .agg(F.mode("label").alias("attack_label"), F.min("event_time").alias("attack_start"),
+                     F.max("event_time").alias("attack_end")))
+    replies = (pairs.join(attacked, "dst_ip")                     # (attacker, victim) with the attack times
+               .selectExpr("dst_ip AS src_ip", "src_ip AS dst_ip", "transport_protocol", "attack_label",
+                           "attack_start", "attack_end"))
+    return (flows.filter(~F.col("is_attack"))
+            .join(F.broadcast(replies), ["src_ip", "dst_ip", "transport_protocol"])
+            .filter(F.col("event_time").between(F.col("attack_start"), F.col("attack_end"))))
+
+
+def repair_labels(flows, graph, audit):
+    """Find the flows that break the two rules with motifs on the graph and give them the right label."""
+    flows = flows.withColumn("original_label", F.col("label"))
+    count = flows.count()
+
+    # Rule 1: the UDP flows labelled as the HTTP attack are the documented LOIC-UDP attack (13:13-13:32).
+    pairs = rule1_violations(graph).select("src", "dst").withColumn("rule1", F.lit(True))
+    fix = (F.coalesce(F.col("rule1"), F.lit(False)) & (F.col("label") == HTTP_ATTACK)
+           & (F.col("transport_protocol") == "udp"))
+    flows = (flows.join(F.broadcast(pairs.withColumnRenamed("src", "src_ip").withColumnRenamed("dst", "dst_ip")),
+                        ["src_ip", "dst_ip"], "left")
+             .withColumn("label", F.when(fix, F.lit(UDP_ATTACK)).otherwise(F.col("label"))).drop("rule1"))
+    changed = flows.filter(F.col("label") != F.col("original_label")).count()
+    audit.step("flows", "Rule 1: HTTP attack flows use TCP", count, count,
+               "UDP flows labelled LOIC-HTTP get the LOIC-UDP label", changed)
+
+    # Rule 2: the replies of the victim to the attackers were labelled Benign.
+    pairs = rule2_violations(graph).select("src", "dst")
+    replies = (reply_flows(flows, pairs).select("src_ip", "dst_ip", "flow_id", "event_time", "attack_label")
+               .dropDuplicates(["src_ip", "dst_ip", "flow_id", "event_time"]).withColumn("rule2", F.lit(True)))
+    flows = (flows.join(replies, ["src_ip", "dst_ip", "flow_id", "event_time"], "left")
+             .withColumn("label", F.when(F.col("rule2") & (F.col("label") == "Benign"), F.col("attack_label"))
+                         .otherwise(F.col("label")))
+             .drop("rule2", "attack_label")
+             .withColumn("is_attack", F.col("label") != "Benign"))
+    changed_now = flows.filter(F.col("label") != F.col("original_label")).count()
+    audit.step("flows", "Rule 2: replies to an attack have its label", count, flows.count(),
+               "Benign flows sent back to the attackers during the attack get the attack label", changed_now - changed)
+    return flows
+
+
+def degree_table(graph):
+    """Number of links (degree) and number of flows (weighted degree) of each host."""
+    flows_in = graph.edges.groupBy(F.col("dst").alias("id")).agg(F.sum("flows").alias("flows_in"))
+    flows_out = graph.edges.groupBy(F.col("src").alias("id")).agg(F.sum("flows").alias("flows_out"))
+    return (graph.vertices.select("id", "host_type", "attack_flows_sent", "attack_flows_received")
+            .join(graph.inDegrees, "id", "left").join(graph.outDegrees, "id", "left")
+            .join(flows_in, "id", "left").join(flows_out, "id", "left")
+            .fillna(0, subset=["inDegree", "outDegree", "flows_in", "flows_out"]))
+
+
+def heavy_graph(graph, quantile=0.999):
+    """The heaviest edges only (top 0.1% by flows), so motifs stay small around hubs."""
+    threshold = graph.edges.approxQuantile("flows", [quantile], 0.0)[0]
+    return threshold, make_graph(graph.vertices, graph.edges.filter(F.col("flows") >= threshold))
+
+
+def fan_in(graph):
+    """Motif (a)-[e1]->(c); (b)-[e2]->(c): several hosts sending to the same host."""
+    pairs = (graph.find("(a)-[e1]->(c); (b)-[e2]->(c)").filter("a.id < b.id")
+             .groupBy(F.col("c.id").alias("id"), F.col("c.host_type").alias("host_type"))
+             .agg(F.count("*").alias("sender_pairs"),
+                  F.sum(((F.col("a.host_type") == "external") & (F.col("b.host_type") == "external")).cast("int"))
+                  .alias("external_pairs")))
+    senders = graph.edges.groupBy(F.col("dst").alias("id")).agg(F.count("*").alias("senders"),
+                                                               F.sum("flows").alias("flows"),
+                                                               F.sum("attack_flows").alias("attack_flows"))
+    return pairs.join(senders, "id").orderBy(F.desc("senders"))
+
+
+def reciprocal_pairs(graph):
+    """Motif (a)-[e1]->(b); (b)-[e2]->(a): two hosts that both send flows to each other."""
+    return graph.find("(a)-[e1]->(b); (b)-[e2]->(a)").filter("a.id < b.id")
+
+
+def weighted_pagerank(graph, weight="flows", reset=0.15, iterations=10, reverse=False):
+    """PageRank where a host gives its rank to its destinations in proportion to the edge weight.
+
+    GraphFrames pageRank ignores edge weights, so we write the power iteration with DataFrames.
+    weight=None gives every edge the same weight (normal PageRank). reverse=True turns the edges
+    around, so a host is important when it sends to important hosts. The ranks add up to 1.
+    """
+    edges = graph.edges.select("src", "dst", (F.lit(1) if weight is None else F.col(weight)).alias("w"))
+    if reverse:
+        edges = edges.select(F.col("dst").alias("src"), F.col("src").alias("dst"), "w")
+    vertices = graph.vertices.select("id")
+    n = vertices.count()
+    out_weight = edges.groupBy("src").agg(F.sum("w").alias("out_w"))
+    links = edges.join(out_weight, "src").select("src", "dst", (F.col("w") / F.col("out_w")).alias("share")).cache()
+    senders = out_weight.select(F.col("src").alias("id"))
+    ranks = vertices.withColumn("pagerank", F.lit(1.0 / n))
+    for _ in range(iterations):
+        # Hosts that send nothing give their rank to all hosts, as in the usual PageRank.
+        dangling = ranks.join(senders, "id", "left_anti").agg(F.sum("pagerank")).first()[0] or 0.0
+        received = (links.join(ranks.withColumnRenamed("id", "src"), "src")
+                    .groupBy(F.col("dst").alias("id"))
+                    .agg(F.sum(F.col("pagerank") * F.col("share")).alias("received")))
+        ranks = (vertices.join(received, "id", "left").fillna(0.0, subset=["received"])
+                 .select("id", (F.lit(reset / n) + (1 - reset) * (F.col("received") + F.lit(dangling / n)))
+                         .alias("pagerank"))
+                 .localCheckpoint())                               # keeps the plan short at each iteration
+    links.unpersist()
+    return ranks
+
+
+def period_graph(flows, hosts, start, end):
+    """Graph of one time period, with the same rules as the final graph (same hosts, at least 2 flows)."""
+    period = flows.filter((F.col("event_time") >= F.lit(start).cast("timestamp"))
+                          & (F.col("event_time") < F.lit(end).cast("timestamp")))
+    edges = (build_edges(period).filter(F.col("flows") >= MIN_EDGE_FLOWS)
+             .join(hosts.withColumnRenamed("id", "src"), "src", "left_semi")
+             .join(hosts.withColumnRenamed("id", "dst"), "dst", "left_semi"))
+    linked = edges.select(F.col("src").alias("id")).union(edges.select(F.col("dst").alias("id"))).distinct()
+    vertices = build_vertices(period).join(linked, "id", "left_semi")
+    return make_graph(vertices.cache(), edges.cache())
+
+
+def period_summary(graph):
+    """Size and shape of a period graph."""
+    hosts, edges = graph.vertices.count(), graph.edges.count()
+    sums = graph.edges.agg(F.sum("flows"), F.sum("attack_flows")).first()
+    degrees = degree_table(graph).agg(F.avg("inDegree"), F.max("inDegree")).first()
+    return {"hosts": hosts, "edges": edges, "flows": sums[0], "attack_flows": sums[1],
+            "density": round(edges / (hosts * (hosts - 1)), 5),
+            "mean_in_degree": round(degrees[0], 2), "max_in_degree": degrees[1],
+            "reciprocal_edges_%": round(200 * reciprocal_pairs(graph).count() / edges, 1)}
+
+
+def edge_overlap(first, second):
+    """How many hosts and edges two period graphs share (Jaccard: shared / all)."""
+    rows = {}
+    for name, a, b in [("hosts", first.vertices.select("id"), second.vertices.select("id")),
+                       ("edges", first.edges.select("src", "dst"), second.edges.select("src", "dst"))]:
+        shared, total = a.intersect(b).count(), a.union(b).distinct().count()
+        rows[f"shared_{name}"] = shared
+        rows[f"{name}_jaccard"] = round(shared / total, 3)
+    new = second.edges.join(first.edges.select("src", "dst"), ["src", "dst"], "left_anti")
+    sums = new.agg(F.count("*"), F.sum("flows"), F.sum("attack_flows")).first()
+    rows.update({"new_edges": sums[0], "flows_on_new_edges": sums[1], "attack_flows_on_new_edges": sums[2] or 0})
+    return rows
 
 
 def folder_size_mb(path):
@@ -290,13 +511,36 @@ def run_build(spark, use_subset):
     vertices, edges = structural_cleaning(vertices, edges, flow_count, audit)
     vertices.write.mode("overwrite").parquet(str(folder / "clean_vertices"))
     edges.write.mode("overwrite").parquet(str(folder / "clean_edges"))
+
+    vertices, edges = drop_weak_edges(spark.read.parquet(str(folder / "clean_vertices")),
+                                      spark.read.parquet(str(folder / "clean_edges")), audit)
+    vertices.write.mode("overwrite").parquet(str(folder / "strong_vertices"))
+    edges.write.mode("overwrite").parquet(str(folder / "strong_edges"))
+
+    # Data quality rules: find with motifs, repair the labels, then build the attack counts again.
+    strong = load_graph(spark, folder, "strong")
+    repaired = repair_labels(flows, strong, audit)
+    repaired.write.mode("overwrite").parquet(str(folder / "repaired_flows"))
+    repaired = spark.read.parquet(str(folder / "repaired_flows"))
+    vertices = build_vertices(repaired).join(strong.vertices.select("id"), "id", "left_semi")
+    edges = build_edges(repaired).join(strong.edges.select("src", "dst"), ["src", "dst"], "left_semi")
+    vertices.write.mode("overwrite").parquet(str(folder / "final_vertices"))
+    edges.write.mode("overwrite").parquet(str(folder / "final_edges"))
+    final = load_graph(spark, folder)
+    assert final.vertices.count() == strong.vertices.count() and final.edges.count() == strong.edges.count()
+    before, after = rule1_violations(strong).count(), rule1_violations(final).count()
+    audit.step("edges", "Rule 1 check with motifs", before, after, "Edges that break the rule, before and after")
+    before = reply_flows(flows, rule2_violations(strong).select("src", "dst")).count()
+    after = reply_flows(repaired, rule2_violations(final).select("src", "dst")).count()
+    audit.step("flows", "Rule 2 check with motifs", before, after, "Flows that break the rule, before and after")
     audit.save(folder / "cleaning_report.csv")
     return folder
 
 
-def load_graph(spark, folder, clean=True):
-    """Read a saved graph. clean=False gives the graph before the structural cleaning."""
-    prefix = "clean_" if clean else ""
+def load_graph(spark, folder, stage="final"):
+    """Read a saved graph: "raw" (before cleaning), "clean" (structure cleaned), "strong" (no weak edges)
+    or "final" (labels repaired by the data quality rules)."""
+    prefix = {"raw": "", "clean": "clean_", "strong": "strong_", "final": "final_"}[stage]
     return make_graph(spark.read.parquet(str(folder / f"{prefix}vertices")),
                       spark.read.parquet(str(folder / f"{prefix}edges")))
 
