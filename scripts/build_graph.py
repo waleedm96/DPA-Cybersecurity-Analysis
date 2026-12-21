@@ -6,6 +6,7 @@ Only the Part 1 file of 20 February 2018 has IP addresses, so the graph covers t
 
 import argparse
 import csv
+import os
 from pathlib import Path
 
 from pyspark import StorageLevel
@@ -38,10 +39,10 @@ PERIODS = {"normal (09:00-10:05)": ("2018-02-20 09:00:00", "2018-02-20 10:05:00"
 
 
 def start_spark(app_name="DPA-Graph"):
-    spark = (SparkSession.builder.appName(app_name)
-             .config("spark.jars.packages", GRAPHFRAMES_PACKAGE)
-             .config("spark.sql.shuffle.partitions", "16")
-             .getOrCreate())
+    builder = SparkSession.builder.appName(app_name).config("spark.sql.shuffle.partitions", "16")
+    if os.getenv("GRAPHFRAMES_PREINSTALLED") != "1":
+        builder.config("spark.jars.packages", GRAPHFRAMES_PACKAGE)
+    spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")
     return spark
 

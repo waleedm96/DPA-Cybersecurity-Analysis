@@ -57,7 +57,7 @@ cd DPA-Cybersecurity-Analysis
 
 ```sh
 #Step 1: build the container as we are runing it the first time
-docker compose up --build -d
+docker compose up --build -d volume
 ```
 
 Wait for the build to finish. Docker provides Python, Spark 4.2.0, Jupyter and the required libraries. It will take sometime to complete
@@ -146,16 +146,16 @@ Last cell contain code to stop the spark, run the command to stop it
 Save your notebook first then run the commands mentioned below
 
 ```sh
-docker compose down
+docker compose stop volume
 ```
 
 
 
 ## 10. If you want to rerun (optional)
 
-Your files remain saved. To start again, run `docker compose up -d` and reopen Jupyter.
+Your files remain saved. To start again, run `docker compose up -d volume` and reopen Jupyter.
 If port 8888 is already in use, stop the other application or container using it.
-We can change Spark settings present  in `config/spark-defaults.conf` the defaults use two cores and 4 GB of driver memory.
+The default Spark settings use two cores and 4 GB of driver memory. After editing `config/spark-defaults.conf`, rebuild with `docker compose up --build -d volume`.
 
 
 

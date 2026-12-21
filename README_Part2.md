@@ -57,7 +57,7 @@ cd DPA-Cybersecurity-Analysis
 ## 3. Start the project by running the docker commands, it will start Kafka and Jupyter
 ```sh
 #step 1 build and start the containers
-docker compose up --build -d
+docker compose up --build -d velocity
 
 #step 2 check the containers
 docker compose ps -a
@@ -69,7 +69,7 @@ The second command should show these three containers:
 
 1. `sentinel-kafka` is **Up (healthy)**. It receives the messages.
 2. `sentinel-kafka-init` is **Exited (0)**. It creates the Kafka topic and then stops, this is normal.
-3. `sentinel-jupyter` is **Up**. It runs the notebook, Spark and the producer.
+3. The `velocity` service is **Up**. It runs the notebook, Spark and the producer.
 
 
 
@@ -77,11 +77,11 @@ The second command should show these three containers:
 
 **Option 1: directly open the Part 2 notebook**
 
-Open [DPA_Velocity_Part2.ipynb in JupyterLab](http://127.0.0.1:8888/lab/tree/notebooks/DPA_Velocity_Part2.ipynb?token=sentinel-local).
+Open [DPA_Velocity_Part2.ipynb in JupyterLab](http://127.0.0.1:8889/lab/tree/notebooks/DPA_Velocity_Part2.ipynb?token=sentinel-local).
 
 **Option 2: open the link below in the browser and type the token manually**
 
-`http://127.0.0.1:8888/lab`
+`http://127.0.0.1:8889/lab`
 
 Enter the below token after opening the link, then open `notebooks/DPA_Velocity_Part2.ipynb` from the file list on the left
 ```text
@@ -171,14 +171,14 @@ The last cell contains the code to stop Spark. It runs with all the other cells 
 Save your notebook first, then run the command mentioned below
 
 ```sh
-docker compose down
+docker compose stop velocity kafka
 ```
 
 
 
 ## 10. If you want to rerun (optional)
 
-Your files and results remain saved. To start again, run `docker compose up -d` and reopen Jupyter. The messages in Kafka are deleted when we stop the project, but the notebook sends them again in the next run.
+Your files and results remain saved. To start again, run `docker compose up -d velocity` and reopen Jupyter. The notebook starts a new replay.
 
 
 
@@ -189,32 +189,32 @@ The notebook already starts the producer. Use these commands only to look at the
 **Option 1: Replay mode, one hour of traffic per minute (about 4 minutes)**
 
 ```sh
-docker compose exec jupyter python scripts/stream_producer.py --once
+docker compose exec velocity python scripts/stream_producer.py --once
 ```
 
 **Option 2: Live mode, original speed of the traffic (stop it with Ctrl-C)**
 
 ```sh
-docker compose exec jupyter python scripts/stream_producer.py --speed 1
+docker compose exec velocity python scripts/stream_producer.py --speed 1
 ```
 
 **Option 3: Replay mode with late, repeated and bad messages like in the notebook**
 
 ```sh
-docker compose exec jupyter python scripts/stream_producer.py --once --late-prob 0.05 --duplicate-prob 0.01 --malformed-prob 0.005
+docker compose exec velocity python scripts/stream_producer.py --once --late-prob 0.05 --duplicate-prob 0.01 --malformed-prob 0.005
 ```
 
 **Other useful commands**
 
 ```sh
 #show five messages without sending them to Kafka
-docker compose exec jupyter python scripts/stream_producer.py --dry-run --limit 5
+docker compose exec velocity python scripts/stream_producer.py --dry-run --limit 5
 
 #show three messages that are stored in Kafka (run the producer first)
 docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 --topic network-events --from-beginning --max-messages 3
 
 #show all the options of the producer
-docker compose exec jupyter python scripts/stream_producer.py --help
+docker compose exec velocity python scripts/stream_producer.py --help
 ```
 
 Our source is a recorded dataset and not a live API, so live mode sends the recorded traffic at its original speed. The original event times are never changed. The producer does not print every message, at the end it prints how many messages Kafka received. A message that ends with `retrying` just after starting Kafka is normal.
@@ -229,7 +229,8 @@ Our source is a recorded dataset and not a live API, so live mode sends the reco
 Both are already in the repository. The first table only has to be created again after a new full Part 1 run
 
 ```sh
-docker compose exec jupyter python scripts/create_part1_baseline.py
+docker compose up -d volume
+docker compose exec volume python scripts/create_part1_baseline.py
 ```
 
 
@@ -238,9 +239,9 @@ docker compose exec jupyter python scripts/create_part1_baseline.py
 
 1. `No CSV files found`: set `USE_SUBSET = True` in the first code cell.
 2. `Cannot connect to the Docker daemon` or `error during connect`: Docker is not running. Start it and try again.
-3. `Broker transport failure`: Kafka is not ready. Run `docker compose up -d`, then `docker compose ps -a`, and wait until `sentinel-kafka` is healthy.
-4. `port is already allocated` or `Ports are not available`: another application uses port 8888 or 9094. Stop it and run `docker compose up -d` again.
-5. `The container name "/sentinel-kafka" is already in use`: another copy of this project is running. Run `docker compose down` in its folder first.
+3. `Broker transport failure`: Kafka is not ready. Run `docker compose up -d velocity`, then `docker compose ps -a`, and wait until `sentinel-kafka` is healthy.
+4. `port is already allocated` or `Ports are not available`: another application uses port 8889 or 9094. Stop it and run `docker compose up -d velocity` again.
+5. `The container name "/sentinel-kafka" is already in use`: another copy of this project is running. Run `docker compose --profile velocity down` in its folder first.
 6. The kernel dies or everything is very slow: shut down the other notebooks and give Docker about 8 GB of memory.
 7. Notebook step 6C stops with an error: set `RESET_OUTPUT = True`, check that no other producer is running and run all the cells again.
 

@@ -227,7 +227,7 @@ def main():
         except ModuleNotFoundError as error:
             if error.name != "confluent_kafka":
                 raise
-            raise SystemExit("Install confluent-kafka from requirements.txt first.") from None
+            raise SystemExit("Install confluent-kafka from requirements-velocity.txt first.") from None
         producer = Producer({
             "bootstrap.servers": args.bootstrap,
             "client.id": "stream-producer",

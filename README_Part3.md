@@ -40,15 +40,15 @@ Otherwise follow steps 1 to 6 of [README_Part1.md](README_Part1.md). Use the sam
 ## 2. Start the project by running the docker commands
 ```sh
 #step 1 build and start the containers
-docker compose up --build -d
+docker compose up --build -d variety
 
 #step 2 check the containers
 docker compose ps -a
 ```
 
-**Run `--build` again even if you built the project for Part 1 or Part 2.** The image now also downloads GraphFrames 0.12.3 for Spark 4 (`io.graphframes:graphframes-spark4_2.13` and the Python package `graphframes-py`), so the notebook does not download it at every run. This takes less than a minute after the first build.
+The Variety image includes the GraphFrames 0.12.3 Python package and Spark JARs. It shares the Spark/Jupyter base with the other notebooks.
 
-`sentinel-jupyter` should be **Up**. Part 3 does not use Kafka, so the state of `sentinel-kafka` does not matter here.
+The `variety` service should be **Up**. It reads the Part 1 Parquet from the shared `data/` folder.
 
 
 
@@ -56,11 +56,11 @@ docker compose ps -a
 
 **Option 1: directly open the Part 3 notebook**
 
-Open [DPA_Variety_Part3.ipynb in JupyterLab](http://127.0.0.1:8888/lab/tree/notebooks/DPA_Variety_Part3.ipynb?token=sentinel-local).
+Open [DPA_Variety_Part3.ipynb in JupyterLab](http://127.0.0.1:8890/lab/tree/notebooks/DPA_Variety_Part3.ipynb?token=sentinel-local).
 
 **Option 2: open the link below in the browser and type the token manually**
 
-`http://127.0.0.1:8888/lab`
+`http://127.0.0.1:8890/lab`
 
 Enter the below token after opening the link, then open `notebooks/DPA_Variety_Part3.ipynb` from the file list on the left
 ```text
@@ -121,10 +121,10 @@ The graph can also be built without the notebook:
 
 ```sh
 #sample
-docker compose exec -u jovyan jupyter python scripts/build_graph.py --subset
+docker compose exec -u jovyan variety python scripts/build_graph.py --subset
 
 #full data
-docker compose exec -u jovyan jupyter python scripts/build_graph.py
+docker compose exec -u jovyan variety python scripts/build_graph.py
 ```
 
 
@@ -152,7 +152,7 @@ The last cell contains the code to stop Spark. It runs with all the other cells 
 Save your notebook first, then run the command mentioned below
 
 ```sh
-docker compose down
+docker compose stop variety
 ```
 
 
@@ -171,8 +171,8 @@ The last two tables are already in the repository.
 
 1. `... /raw/traffic is missing. Run the Part 1 notebook first.`: run Part 1 with the same `USE_SUBSET` option.
 2. `No saved graph yet. Set REBUILD_GRAPH = True.`: the graph of this dataset option was never built.
-3. The first cell downloads GraphFrames or fails with `graphframes` not found: the image is old. Run `docker compose up --build -d` again.
+3. The first cell downloads GraphFrames or fails with `graphframes` not found: the image is old. Run `docker compose up --build -d variety` again.
 4. `Cannot connect to the Docker daemon` or `error during connect`: Docker is not running. Start it and try again.
-5. `port is already allocated` or `Ports are not available`: another application uses port 8888. Stop it and run `docker compose up -d` again.
+5. `port is already allocated` or `Ports are not available`: another application uses port 8890. Stop it and run `docker compose up -d variety` again.
 6. The kernel dies or everything is very slow: shut down the other notebooks and give Docker about 8 GB of memory.
 

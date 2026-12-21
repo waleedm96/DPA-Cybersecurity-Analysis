@@ -29,7 +29,7 @@ python downloaders/download_data.py
 
 The script downloads original Network Traffic and IANA Dataset. The original Network Traffic CSVs and IANA CSv need about 7 GB, plus space for generated tables.
 
-Inside the running project container, use `docker compose exec jupyter python downloaders/download_data.py`. 
+Inside the running project container, use `docker compose exec volume python downloaders/download_data.py`.
 To also download and extract the optional improved release, set `DOWNLOAD_IMPROVED = True` in that file before running it.
 
 

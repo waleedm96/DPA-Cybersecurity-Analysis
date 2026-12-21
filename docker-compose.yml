@@ -1,6 +1,19 @@
+x-notebook: &notebook
+  user: root
+  shm_size: "2gb"
+  working_dir: /home/jovyan/Dpa-Cybersecurity-Analysis
+  environment: &notebook-environment
+    JUPYTER_ENABLE_LAB: ${JUPYTER_ENABLE_LAB:-yes}
+    JUPYTER_TOKEN: ${JUPYTER_TOKEN:-sentinel-local}
+    PYTHONUNBUFFERED: ${PYTHONUNBUFFERED:-1}
+    CHOWN_HOME: ${CHOWN_HOME:-yes}
+    CHOWN_HOME_OPTS: ${CHOWN_HOME_OPTS:--R}
+    GRANT_SUDO: ${GRANT_SUDO:-yes}
+  restart: unless-stopped
 
 services:
   kafka:
+    profiles: [velocity]
     image: apache/kafka:3.8.1
     container_name: sentinel-kafka
 
@@ -33,6 +46,7 @@ services:
     restart: unless-stopped
 
   kafka-init:
+    profiles: [velocity]
     image: apache/kafka:3.8.1
     container_name: sentinel-kafka-init
 
@@ -47,38 +61,47 @@ services:
 
     restart: "no"
 
-  jupyter:
+  volume:
+    <<: *notebook
     build:
       context: .
-      dockerfile: Dockerfile
-
-    container_name: sentinel-jupyter
-
-    user: root
-
-    shm_size: "2gb"
-
+      target: volume
     ports:
       - "127.0.0.1:8888:8888"
-
     volumes:
-      - .:/home/jovyan/Dpa-Cybersecurity-Analysis
+      - ./notebooks:/home/jovyan/Dpa-Cybersecurity-Analysis/notebooks
+      - ./data:/home/jovyan/Dpa-Cybersecurity-Analysis/data
+      - ./reports:/home/jovyan/Dpa-Cybersecurity-Analysis/reports
 
-    working_dir: /home/jovyan/Dpa-Cybersecurity-Analysis
-
+  velocity:
+    <<: *notebook
+    profiles: [velocity]
+    build:
+      context: .
+      target: velocity
+    ports:
+      - "127.0.0.1:8889:8888"
+    volumes:
+      - ./notebooks:/home/jovyan/Dpa-Cybersecurity-Analysis/notebooks
+      - ./data:/home/jovyan/Dpa-Cybersecurity-Analysis/data
+      - ./streaming:/home/jovyan/Dpa-Cybersecurity-Analysis/streaming
     environment:
-      JUPYTER_ENABLE_LAB: ${JUPYTER_ENABLE_LAB:-yes}
-      JUPYTER_TOKEN: ${JUPYTER_TOKEN:-sentinel-local}
-      PYTHONUNBUFFERED: ${PYTHONUNBUFFERED:-1}
-      CHOWN_HOME: ${CHOWN_HOME:-yes}
-      CHOWN_HOME_OPTS: ${CHOWN_HOME_OPTS:--R}
-      GRANT_SUDO: ${GRANT_SUDO:-yes}
-      SPARK_CONF_DIR: /home/jovyan/Dpa-Cybersecurity-Analysis/config
+      <<: *notebook-environment
       KAFKA_BOOTSTRAP: kafka:9092
       KAFKA_TOPIC: network-events
-
     depends_on:
       kafka-init:
         condition: service_completed_successfully
 
-    restart: unless-stopped
+  variety:
+    <<: *notebook
+    profiles: [variety]
+    build:
+      context: .
+      target: variety
+    ports:
+      - "127.0.0.1:8890:8888"
+    volumes:
+      - ./notebooks:/home/jovyan/Dpa-Cybersecurity-Analysis/notebooks
+      - ./data:/home/jovyan/Dpa-Cybersecurity-Analysis/data
+      - ./graph:/home/jovyan/Dpa-Cybersecurity-Analysis/graph

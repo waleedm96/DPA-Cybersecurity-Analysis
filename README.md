@@ -29,4 +29,16 @@ All parts run in Docker and include a sample, so you can try them without downlo
 | `streaming/` | Part 2 results, created when you run the notebook |
 | `graph/` | Part 3 results, created when you run the notebook |
 
+## Start a notebook
+
+| Part | Compose command | JupyterLab |
+|---|---|---|
+| Volume | `docker compose up --build -d volume` | [localhost:8888](http://127.0.0.1:8888/lab/tree/notebooks/DPA_Volume_Part1.ipynb) |
+| Velocity | `docker compose up --build -d velocity` | [localhost:8889](http://127.0.0.1:8889/lab/tree/notebooks/DPA_Velocity_Part2.ipynb) |
+| Variety | `docker compose up --build -d variety` | [localhost:8890](http://127.0.0.1:8890/lab/tree/notebooks/DPA_Variety_Part3.ipynb) |
+
+Velocity starts Kafka and initializes its topic automatically. Notebook edits and generated results are saved in the project folders on your computer. Each notebook image shares the same Spark/Jupyter base and packages its own scripts and connectors. To bring down all three parts, run `docker compose --profile "*" down`.
+
+If the old combined `sentinel-jupyter` stack is still running, save your notebooks and run `docker compose --profile "*" down --remove-orphans` before starting the new services. This removes the old containers and ends their running notebook sessions and Kafka replay.
+
 Dataset sources and licences are in [data/README.md](data/README.md).
