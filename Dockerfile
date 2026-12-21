@@ -31,5 +31,5 @@ COPY requirements-variety.txt /tmp/requirements-variety.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-variety.txt \
     && python /tmp/install_spark_package.py io.graphframes:graphframes-spark4_2.13:0.12.3
 ENV GRAPHFRAMES_PREINSTALLED=1
-COPY --chown=1000:100 scripts/build_graph.py ./scripts/
+COPY --chown=1000:100 scripts/build_graph.py scripts/graph_charts.py ./scripts/
 COPY --chown=1000:100 notebooks/DPA_Variety_Part3.ipynb ./notebooks/
